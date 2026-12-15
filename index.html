@@ -2,15 +2,15 @@
 <html lang="de">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
   <title>AegisChat Encrypted Messenger</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="alternate icon" href="/favicon.ico">
   <link rel="manifest" href="/site.webmanifest">
   <link rel="stylesheet" href="style.css">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <!-- Supabase JS Client Library -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <!-- QR Code Generation & Scanner Libraries -->
@@ -928,7 +928,7 @@
               <span class="slider round"></span>
             </label>
           </div>
-          <div id="ios-pwa-notice" class="settings-info-box hidden" style="border-left: 3px solid var(--accent-cyan); background: rgba(0, 240, 255, 0.05); margin-top: 8px;">
+          <div id="ios-pwa-notice" class="settings-info-box hidden" style="margin-top: 8px;">
             <p class="settings-desc" style="margin: 0; font-size: 12px; color: var(--text-bright);">
               📱 <strong>iOS / Safari Hinweis:</strong> Um Push-Benachrichtigungen auf iOS zu empfangen, füge AegisChat in Safari über das Teilen-Menü (<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align: middle;"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>) <strong>"Zum Home-Bildschirm"</strong> hinzu.
             </p>
@@ -1244,7 +1244,7 @@
   </div>
 
   <!-- MODAL: AUTO-SESSION LOCK SCREEN OVERLAY -->
-  <div id="auto-lock-overlay" class="modal-overlay hidden" style="z-index: 10000; backdrop-filter: blur(20px); background: rgba(5, 8, 22, 0.95);">
+  <div id="auto-lock-overlay" class="modal-overlay auto-lock-overlay hidden">
     <div class="glass-card modal-card auto-lock-card" style="text-align: center; max-width: 380px;">
       <div class="brand" style="justify-content: center; margin-bottom: 12px;">
         <div class="brand-icon">

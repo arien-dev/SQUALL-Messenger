@@ -2964,12 +2964,12 @@ function renderGroupsList() {
     const displayName = escapeHtml(g.name);
 
     li.innerHTML = `
-      <div class="avatar" style="background: linear-gradient(135deg, var(--accent-pink), var(--accent));">👥</div>
+      <div class="avatar avatar-group">👥</div>
       <div class="contact-details">
         <span class="contact-name">${displayName}</span>
         <span class="contact-id">${g.members.length + 1} Mitglieder</span>
       </div>
-      <span class="contact-type-tag" style="background: rgba(236, 72, 153, 0.15); color: var(--accent-pink);">E2EE Mesh</span>
+      <span class="contact-type-tag">E2EE Mesh</span>
     `;
     li.addEventListener('click', () => selectGroup(g));
     list.appendChild(li);
@@ -4094,8 +4094,8 @@ function renderBurnerList() {
     }
 
     const statusBadge = b.active
-      ? '<span style="color: #10b981; font-weight: 600;">Aktiv</span>'
-      : '<span style="color: #ef4444; font-weight: 600;">Inaktiv / Abgelaufen</span>';
+      ? '<span class="burner-status active">Aktiv</span>'
+      : '<span class="burner-status inactive">Inaktiv / Abgelaufen</span>';
 
     li.innerHTML = `
       <div class="burner-info">
