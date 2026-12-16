@@ -1,0 +1,19 @@
+{
+  "name": "aegis",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "description": "AegisChat – E2EE Messenger on Cloudflare Workers, Durable Objects and D1",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:migrate:local": "wrangler d1 migrations apply aegis-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply aegis-db --remote"
+  },
+  "dependencies": {
+    "@simplewebauthn/server": "13.3.0"
+  },
+  "devDependencies": {
+    "wrangler": "4.173.1"
+  }
+}

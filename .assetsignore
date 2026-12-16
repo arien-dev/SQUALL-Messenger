@@ -1,7 +1,16 @@
-_worker.js
-schema.sql
-server.js
-server.log
+# Nicht als statische Assets ausliefern (nur Worker-Code / Konfiguration / Doku)
 README.md
 .git
 .github
+.vscode
+.reference_worker_src.js
+src
+migrations
+node_modules
+package.json
+package-lock.json
+wrangler.toml
+.dev.vars
+.gitignore
+.assetsignore
+.wrangler

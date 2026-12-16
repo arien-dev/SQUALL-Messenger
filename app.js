@@ -5,6 +5,9 @@
 const SESSION_KEY = 'aegis_session';
 const SESSION_CHAT_PREFIX = 'aegis_chat_';
 const LOCAL_ONBOARDED_KEY = 'aegis_onboarded_v1';
+const SAVED_LOGIN_KEY = 'aegis_saved_login';
+const PASSKEY_KEY_PREFIX = 'aegis_passkey_key_';
+const TAB_LOCK_DELAY_MS = 30000;
 
 // App State
 let currentUser = null; // { id, username, main_number }
@@ -25,10 +28,27 @@ let realtimeSocket = null;
 let heartbeatTimer = null;
 let html5QrScanner = null;
 let audioContext = null;
-let supabaseUrl = null;
-let supabaseAnonKey = null;
-let supabaseClient = null;
-let realtimeChannel = null;
+let realtimeReconnectTimer = null;
+let realtimeReconnectAttempts = 0;
+let realtimePingTimer = null;
+let realtimeManualClose = false;
+let realtimeOnlineListenerBound = false;
+let chatMetaCache = {}; // room_id -> { retention_mode, retention_seconds }
+let contactMetaCache = {}; // Kontaktnummer -> { room_id, retention_mode, retention_seconds }
+let chatOverviewCache = [];
+let activeRoomId = null;
+let historyState = { contactNumber: null, hasMore: false, nextBefore: null, loading: false, loaded: false };
+let lastTypingSentAt = 0;
+let viewOnceAckTimers = new Map();
+let chatSyncTimer = null;
+let chatSyncInFlight = false;
+let chatSyncReady = false;
+let chatSyncBaseline = {}; // room_id -> { lastAt, count } (Server-Zeitstempel aus D1)
+let chatSyncVisibilityBound = false;
+let chatSyncGeneration = 0;
+let contactHydrationInFlight = false;
+let lastChatListSignature = null;
+let deletedContactNumbers = new Set();
 
 // Track processed message IDs to prevent duplicate handling from WebSocket & REST
 const processedMsgIds = new Set();
@@ -36,6 +56,9 @@ const processedMsgIds = new Set();
 // Public System Settings & Invite State
 let publicRequireInviteCode = false;
 let verifiedInviteCode = null;
+let pendingPasskeyLogin = null;
+let simpleWebAuthnBrowserPromise = null;
+let tabLockTimer = null;
 
 // FOUNDER & LEAD DEV VIP BADGE HELPER ("ARIEN")
 function isFounder(username, number = '') {
@@ -53,8 +76,7 @@ let publicBannerConfig = null;
 let vapidPublicKey = null;
 let swRegistration = null;
 
-// Privacy & Chat Settings State
-let activeSelfDestructTimer = 'off'; // 'off', '10s', '1m', '1h', '24h'
+// Privacy & Chat Settings State (Aufbewahrung pro Chat wird in D1 gespeichert)
 let typingTimeout = null;
 let currentStealthMode = 'off'; // 'off', 'calculator', 'notes'
 
@@ -370,30 +392,9 @@ async function stopAndSendVoiceRecording() {
         throw new Error(concreteError);
       }
 
-      let expiresAt = null;
-      if (activeSelfDestructTimer === '10s') expiresAt = Date.now() + 10 * 1000;
-      else if (activeSelfDestructTimer === '1m') expiresAt = Date.now() + 60 * 1000;
-      else if (activeSelfDestructTimer === '1h') expiresAt = Date.now() + 3600 * 1000;
-      else if (activeSelfDestructTimer === '24h') expiresAt = Date.now() + 24 * 3600 * 1000;
-
-      const msgObj = {
-        id: generate8DigitId(),
-        sender_number: senderNumber,
-        recipient_number: activeContact.number,
-        text: voicePayloadText,
-        type: 'own',
-        timestamp: Date.now(),
-        expiresAt: expiresAt,
-        status: 'sent'
-      };
-
-      appendMessageUI(msgObj, true);
-      saveChatMessage(activeContact.number, msgObj);
+      const savedMsg = await msgRes.json();
+      registerOwnSavedMessage(savedMsg, voicePayloadText, activeContact.number, senderNumber);
       playSoundFeedback('send');
-
-      if (expiresAt) {
-        scheduleSelfDestruct(msgObj.id, activeContact.number, expiresAt - Date.now());
-      }
     } catch (err) {
       showToast(err.message, true);
     }
@@ -581,6 +582,11 @@ async function startE2eeCall(type) {
     return;
   }
 
+  if (activeContact && (activeContact.number === '11111111' || activeContact.number === '00000000' || activeContact.isSupport)) {
+    showToast("Support ist nicht anrufbar. Bitte erstelle ein Ticket.", true);
+    return;
+  }
+
   if (activeGroup) {
     await startMeshGroupCall(type);
     return;
@@ -627,7 +633,7 @@ async function startMeshGroupCall(type) {
 
   document.getElementById('call-outgoing-name').textContent = `Starte Gruppenanruf: ${activeGroup.name}`;
   document.getElementById('call-outgoing-subtitle').textContent = `P2P WebRTC Full-Mesh (${activeGroup.members.length + 1} Teilnehmer)`;
-  document.getElementById('call-outgoing-avatar').textContent = '👥';
+  document.getElementById('call-outgoing-avatar').textContent = 'GR';
 
   showCallModal('outgoing');
   playRingtoneSound(false);
@@ -716,14 +722,6 @@ async function sendDirectCallSignal(event, recipientNumber, payloadData) {
   if (!contact || !contact.sharedKey) return;
 
   const encryptedPayload = await encryptPayload(signalPayload, contact.sharedKey);
-
-  if (realtimeChannel) {
-    realtimeChannel.send({
-      type: 'broadcast',
-      event: 'call-signal',
-      payload: { encryptedPayload, recipient: recipientNumber, sender: myNumber }
-    });
-  }
 
   fetch('/api/messages', {
     method: 'POST',
@@ -874,14 +872,6 @@ async function sendCallSignal(event, payloadData) {
   if (!contact) return;
 
   const encryptedPayload = await encryptPayload(signalPayload, contact.sharedKey);
-
-  if (realtimeChannel) {
-    realtimeChannel.send({
-      type: 'broadcast',
-      event: 'call-signal',
-      payload: { encryptedPayload, recipient: activeCallPeerNumber, sender: myNumber }
-    });
-  }
 
   fetch('/api/messages', {
     method: 'POST',
@@ -1055,13 +1045,13 @@ async function toggleVoiceMasking(forcedState = null) {
   }
   if (maskBadge) {
     maskBadge.classList.toggle('active', isVoiceMaskActive);
-    maskBadge.textContent = isVoiceMaskActive ? '🎭 Voice Mask: AN' : '🎭 Voice Mask: AUS';
+    maskBadge.textContent = isVoiceMaskActive ? 'Voice Mask: AN' : 'Voice Mask: AUS';
   }
 
   if (isVoiceMaskActive) {
-    showToast("🎭 Voice Masking AKTIVIERT (Stimmverfremdung)");
+    showToast("Voice Masking aktiviert (Stimmverfremdung)");
   } else {
-    showToast("🎭 Voice Masking DEAKTIVIERT");
+    showToast("Voice Masking deaktiviert");
   }
 
   if (peerConnection && localMediaStream) {
@@ -1104,7 +1094,7 @@ function cleanupVoiceMasking() {
   if (maskBtn) maskBtn.classList.remove('active');
   if (maskBadge) {
     maskBadge.classList.remove('active');
-    maskBadge.textContent = '🎭 Voice Mask: AUS';
+    maskBadge.textContent = 'Voice Mask: AUS';
   }
 }
 
@@ -1203,13 +1193,16 @@ async function burnViewOnceMedia(fileId, msgId, contactNumber) {
       body: JSON.stringify({ file_id: fileId })
     });
 
-    if (contactNumber) {
-      const history = getChatHistory(contactNumber);
-      const updated = history.filter(m => m.id !== msgId);
-      sessionStorage.setItem(SESSION_CHAT_PREFIX + contactNumber, JSON.stringify(updated));
+    if (msgId) {
+      await fetch(`/api/messages?id=${encodeURIComponent(msgId)}`, {
+        method: 'DELETE',
+        headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {}
+      }).catch(() => {});
+      removeLocalChatMessage(contactNumber, msgId);
+      removeMessageBubble(msgId);
     }
 
-    showToast("🔥 View Once Medium wurde dauerhaft gelöscht.");
+    showToast("View Once Medium wurde dauerhaft gelöscht.");
   } catch (err) {
     console.error("Burn View Once error:", err);
   }
@@ -1503,7 +1496,7 @@ function checkDeadMansSwitch() {
 function executeDeadMansWipe(settingVal) {
   clearSessionData();
   localStorage.clear();
-  alert(`🚨 Dead Man's Switch: Inaktivitäts-Timer (${settingVal}) abgelaufen!\n\nAlle lokalen Schlüssel, Kontakte und gespeicherten Daten wurden automatisch und unwiderruflich gelöscht.`);
+  alert(`Dead Man's Switch: Inaktivitäts-Timer (${settingVal}) abgelaufen!\n\nAlle lokalen Schlüssel, Kontakte und gespeicherten Daten wurden automatisch und unwiderruflich gelöscht.`);
   location.reload();
 }
 
@@ -1563,7 +1556,7 @@ function updateWatermarkUI() {
     const now = new Date();
     const dateStr = now.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
     const timeStr = now.toLocaleTimeString('de-DE');
-    textSpan.textContent = `🔒 ${currentUser.username} (ID: ${currentUser.main_number}) • ${dateStr} ${timeStr} • CONFIDENTIAL`;
+    textSpan.textContent = `AEGIS • ${currentUser.username} (ID: ${currentUser.main_number}) • ${dateStr} ${timeStr} • CONFIDENTIAL`;
   };
 
   renderWatermarkText();
@@ -1574,8 +1567,6 @@ function updateWatermarkUI() {
 }
 
 // --- HIGH-END SECURITY: DYNAMIC MESSAGE PADDING & DUMMY TRAFFIC ---
-
-let dummyTrafficTimer = null;
 
 function isMessagePaddingEnabled() {
   return localStorage.getItem('aegis_padding_enabled') === 'true';
@@ -1617,64 +1608,7 @@ function unpadMessagePayload(decryptedStr) {
   return decryptedStr;
 }
 
-function isDummyTrafficEnabled() {
-  return localStorage.getItem('aegis_dummy_traffic_enabled') === 'true';
-}
-
-function startDummyTrafficTimer() {
-  stopDummyTrafficTimer();
-  if (!isDummyTrafficEnabled()) return;
-
-  const scheduleNextDummy = () => {
-    const delay = Math.floor(20000 + Math.random() * 30000);
-    dummyTrafficTimer = setTimeout(async () => {
-      if (currentUser && accessToken && localKeyPair) {
-        try {
-          await sendDummyTrafficNoise();
-        } catch (e) {}
-      }
-      if (isDummyTrafficEnabled()) {
-        scheduleNextDummy();
-      }
-    }, delay);
-  };
-
-  scheduleNextDummy();
-}
-
-function stopDummyTrafficTimer() {
-  if (dummyTrafficTimer) {
-    clearTimeout(dummyTrafficTimer);
-    dummyTrafficTimer = null;
-  }
-}
-
-async function sendDummyTrafficNoise() {
-  if (!currentUser || !localKeyPair) return;
-  const myNumber = document.getElementById('send-as-select')?.value || currentUser.main_number;
-
-  const dummyPayloadText = JSON.stringify({
-    type: 'dummy_traffic',
-    noise: Array.from(window.crypto.getRandomValues(new Uint8Array(128)))
-      .map(b => b.toString(16).padStart(2, '0')).join('')
-  });
-
-  const selfSharedKey = await deriveSharedAesKey(localKeyPair.privateKey, localKeyPair.publicKey);
-  const encryptedPayloadStr = await encryptPayload(dummyPayloadText, selfSharedKey);
-
-  fetch('/api/messages', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {})
-    },
-    body: JSON.stringify({
-      sender_number: myNumber,
-      recipient_number: myNumber,
-      encrypted_payload: encryptedPayloadStr
-    })
-  }).catch(() => {});
-}
+// Dummy-Traffic wurde entfernt: D1 speichert ausschließlich echte E2EE-Nachrichten.
 
 async function encryptPayload(text, sharedKey) {
   const paddedText = padMessagePayload(text);
@@ -1692,8 +1626,19 @@ async function encryptPayload(text, sharedKey) {
   });
 }
 
-async function decryptPayload(payloadJsonStr, sharedKey) {
-  const data = JSON.parse(payloadJsonStr);
+async function decryptPayload(payloadJsonOrObj, sharedKey) {
+  if (!sharedKey) throw new Error('Kein Entschlüsselungsschlüssel vorhanden.');
+  let data = payloadJsonOrObj;
+  if (typeof data === 'string') {
+    try {
+      data = JSON.parse(data);
+    } catch (e) {
+      throw new Error('Verschlüsselte Nutzlast ist kein gültiges JSON.');
+    }
+  }
+  if (!data || typeof data !== 'object' || typeof data.ivB64 !== 'string' || typeof data.ciphertextB64 !== 'string') {
+    throw new Error('Verschlüsselte Nutzlast ist unvollständig.');
+  }
   const iv = new Uint8Array(atob(data.ivB64).split('').map(c => c.charCodeAt(0)));
   const binaryCiphertext = atob(data.ciphertextB64);
   const ciphertextBytes = new Uint8Array(binaryCiphertext.length);
@@ -1701,11 +1646,16 @@ async function decryptPayload(payloadJsonStr, sharedKey) {
     ciphertextBytes[i] = binaryCiphertext.charCodeAt(i);
   }
 
-  const decryptedBuffer = await window.crypto.subtle.decrypt(
-    { name: "AES-GCM", iv: iv },
-    sharedKey,
-    ciphertextBytes.buffer
-  );
+  let decryptedBuffer;
+  try {
+    decryptedBuffer = await window.crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: iv },
+      sharedKey,
+      ciphertextBytes.buffer
+    );
+  } catch (e) {
+    throw new Error('Entschlüsselung fehlgeschlagen (falscher Schlüssel oder beschädigte Nachricht).');
+  }
 
   const rawText = new TextDecoder().decode(decryptedBuffer);
   return unpadMessagePayload(rawText);
@@ -1719,8 +1669,6 @@ async function checkBackendHealth() {
     const contentType = res.headers.get('content-type');
     if (res.ok && contentType && contentType.includes('application/json')) {
       const data = await res.json();
-      if (data.supabaseUrl) supabaseUrl = data.supabaseUrl;
-      if (data.supabaseAnonKey) supabaseAnonKey = data.supabaseAnonKey;
     }
   } catch (err) {
     console.log("Backend offline or static mode.");
@@ -1898,6 +1846,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   await fetchPublicSettings();
   initStealthMode();
   checkSessionState();
+  if (!currentUser) initAuthUI();
   setupEventListeners();
   setupTabBlurProtection();
 
@@ -1927,12 +1876,12 @@ function applyStealthMode(mode, showNotification = true) {
     document.title = "Taschenrechner";
     const calcSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="%2338bdf8"><rect x="4" y="2" width="16" height="20" rx="3" fill="%231e293b" stroke="%2338bdf8" stroke-width="2"/><rect x="7" y="5" width="10" height="4" rx="1" fill="%230f172a"/><circle cx="8" cy="12" r="1" fill="%2338bdf8"/><circle cx="12" cy="12" r="1" fill="%2338bdf8"/><circle cx="16" cy="12" r="1" fill="%2338bdf8"/><circle cx="8" cy="16" r="1" fill="%2338bdf8"/><circle cx="12" cy="16" r="1" fill="%2338bdf8"/><circle cx="16" cy="16" r="1" fill="%2338bdf8"/></svg>`;
     iconLink.href = 'data:image/svg+xml,' + encodeURIComponent(calcSvg);
-    if (showNotification) showToast("🧮 Stealth-Modus AKTIVIERT (Taschenrechner)");
+    if (showNotification) showToast("Stealth-Modus aktiviert (Taschenrechner)");
   } else if (mode === 'notes') {
     document.title = "Meine Notizen";
     const notesSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="%23a855f7"><rect x="4" y="2" width="16" height="20" rx="3" fill="%231e293b" stroke="%23a855f7" stroke-width="2"/><line x1="8" y1="7" x2="16" y2="7" stroke="%23a855f7" stroke-width="2"/><line x1="8" y1="11" x2="16" y2="11" stroke="%23a855f7" stroke-width="2"/><line x1="8" y1="15" x2="12" y2="15" stroke="%23a855f7" stroke-width="2"/></svg>`;
     iconLink.href = 'data:image/svg+xml,' + encodeURIComponent(notesSvg);
-    if (showNotification) showToast("📝 Stealth-Modus AKTIVIERT (Meine Notizen)");
+    if (showNotification) showToast("Stealth-Modus aktiviert (Meine Notizen)");
   } else {
     document.title = "AegisChat Encrypted Messenger";
     iconLink.href = "/favicon.svg";
@@ -1950,28 +1899,31 @@ async function hashPanicPassword(password) {
 }
 
 function setupTabBlurProtection() {
-  const toggleOverlay = (isBlurred) => {
-    const overlay = document.getElementById('tab-blur-overlay');
-    if (overlay) {
-      if (currentUser && isBlurred) {
-        overlay.classList.remove('hidden');
-      } else {
-        overlay.classList.add('hidden');
-      }
-    }
+  const overlay = document.getElementById('tab-blur-overlay');
 
-    // Trigger Passcode/App Lock screen on leaving app/losing focus
-    if (currentUser && isBlurred) {
-      lockSession();
-    }
-  };
-
-  window.addEventListener('blur', () => toggleOverlay(true));
-  window.addEventListener('focus', () => toggleOverlay(false));
-  window.addEventListener('pagehide', () => toggleOverlay(true));
   document.addEventListener('visibilitychange', () => {
+    if (!currentUser) return;
+
     if (document.hidden) {
-      toggleOverlay(true);
+      if (overlay) overlay.classList.remove('hidden');
+      if (tabLockTimer) clearTimeout(tabLockTimer);
+      tabLockTimer = setTimeout(() => {
+        tabLockTimer = null;
+        lockSession();
+      }, TAB_LOCK_DELAY_MS);
+    } else {
+      if (tabLockTimer) {
+        clearTimeout(tabLockTimer);
+        tabLockTimer = null;
+      }
+      if (overlay) overlay.classList.add('hidden');
+    }
+  });
+
+  window.addEventListener('pagehide', () => {
+    if (tabLockTimer) {
+      clearTimeout(tabLockTimer);
+      tabLockTimer = null;
     }
   });
 }
@@ -2039,18 +1991,42 @@ function clearSessionData() {
   });
   activeAudioObjectURLs.clear();
 
-  if (realtimeChannel && supabaseClient) {
-    try { supabaseClient.removeChannel(realtimeChannel); } catch (e) {}
-    realtimeChannel = null;
-  }
   if (heartbeatTimer) {
     clearInterval(heartbeatTimer);
     heartbeatTimer = null;
   }
+  realtimeManualClose = true;
+  if (realtimeReconnectTimer) {
+    clearTimeout(realtimeReconnectTimer);
+    realtimeReconnectTimer = null;
+  }
+  if (realtimePingTimer) {
+    clearInterval(realtimePingTimer);
+    realtimePingTimer = null;
+  }
   if (realtimeSocket) {
-    realtimeSocket.close();
+    try { realtimeSocket.close(); } catch (e) {}
     realtimeSocket = null;
   }
+  realtimeReconnectAttempts = 0;
+  if (chatSyncTimer) {
+    clearInterval(chatSyncTimer);
+    chatSyncTimer = null;
+  }
+  chatSyncGeneration++;
+  chatSyncInFlight = false;
+  chatSyncReady = false;
+  chatSyncBaseline = {};
+  lastChatListSignature = null;
+  deletedContactNumbers = new Set();
+  chatMetaCache = {};
+  contactMetaCache = {};
+  chatOverviewCache = [];
+  activeRoomId = null;
+  historyState = { contactNumber: null, hasMore: false, nextBefore: null, loading: false, loaded: false };
+  processedMsgIds.clear();
+  viewOnceAckTimers.forEach(t => clearTimeout(t));
+  viewOnceAckTimers.clear();
   document.getElementById('landing-page').classList.remove('hidden');
   document.getElementById('app').classList.add('hidden');
   renderGlobalBanner();
@@ -2115,7 +2091,7 @@ function setupEventListeners() {
   const fullscreenBtn = document.getElementById('toggle-fullscreen-call-btn');
   if (fullscreenBtn) {
     fullscreenBtn.onclick = async () => {
-      const callOverlay = document.getElementById('call-overlay');
+      const callOverlay = document.getElementById('call-modal');
       try {
         if (document.fullscreenElement) {
           await document.exitFullscreen();
@@ -2130,20 +2106,82 @@ function setupEventListeners() {
 
   const showRegBtn = document.getElementById('show-register-modal-btn');
   const showLoginBtn = document.getElementById('show-login-modal-btn');
-  const regModal = document.getElementById('register-modal');
-  const loginModal = document.getElementById('login-modal');
 
-  showRegBtn.addEventListener('click', openRegisterModal);
-  document.getElementById('close-register-modal-btn').addEventListener('click', () => regModal.classList.add('hidden'));
-  const closeRegBtn1 = document.getElementById('close-register-modal-btn-1');
-  if (closeRegBtn1) closeRegBtn1.addEventListener('click', () => regModal.classList.add('hidden'));
+  if (showRegBtn) showRegBtn.addEventListener('click', openRegisterModal);
+  if (showLoginBtn) showLoginBtn.addEventListener('click', openLoginModal);
 
-  showLoginBtn.addEventListener('click', () => loginModal.classList.remove('hidden'));
-  document.getElementById('close-login-modal-btn').addEventListener('click', () => loginModal.classList.add('hidden'));
+  const verifyInviteBtn = document.getElementById('verify-invite-code-btn');
+  if (verifyInviteBtn) verifyInviteBtn.addEventListener('click', handleVerifyInviteCode);
+  const submitRegisterBtn = document.getElementById('submit-register-btn');
+  if (submitRegisterBtn) submitRegisterBtn.addEventListener('click', handleRegistration);
+  const submitLoginBtn = document.getElementById('submit-login-btn');
+  if (submitLoginBtn) submitLoginBtn.addEventListener('click', handleLogin);
 
-  document.getElementById('verify-invite-code-btn').addEventListener('click', handleVerifyInviteCode);
-  document.getElementById('submit-register-btn').addEventListener('click', handleRegistration);
-  document.getElementById('submit-login-btn').addEventListener('click', handleLogin);
+  const switchAccountBtn = document.getElementById('switch-account-btn');
+  if (switchAccountBtn) switchAccountBtn.addEventListener('click', handleSwitchAccount);
+  const passkeyLoginBtn = document.getElementById('passkey-login-btn');
+  if (passkeyLoginBtn) passkeyLoginBtn.addEventListener('click', handlePasskeyLogin);
+  const passkeyCreateBtn = document.getElementById('passkey-create-btn');
+  if (passkeyCreateBtn) passkeyCreateBtn.addEventListener('click', handleCreatePasskey);
+  const passkeyPasswordSubmitBtn = document.getElementById('passkey-password-submit-btn');
+  if (passkeyPasswordSubmitBtn) passkeyPasswordSubmitBtn.addEventListener('click', handlePasskeyPasswordSubmit);
+  const closePasskeyPasswordBtn = document.getElementById('close-passkey-password-modal-btn');
+  if (closePasskeyPasswordBtn) closePasskeyPasswordBtn.addEventListener('click', () => {
+    document.getElementById('passkey-password-modal').classList.add('hidden');
+    pendingPasskeyLogin = null;
+  });
+
+  const waNewChatBtn = document.getElementById('wa-new-chat-btn');
+  if (waNewChatBtn) waNewChatBtn.addEventListener('click', () => document.getElementById('quick-action-modal').classList.remove('hidden'));
+  const waMenuBtn = document.getElementById('wa-menu-btn');
+  if (waMenuBtn) waMenuBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    document.getElementById('sidebar-dropdown').classList.toggle('hidden');
+  });
+  const sidebarDropdownEl = document.getElementById('sidebar-dropdown');
+  if (sidebarDropdownEl) {
+    sidebarDropdownEl.querySelectorAll('button').forEach(btn => {
+      btn.addEventListener('click', () => sidebarDropdownEl.classList.add('hidden'));
+    });
+  }
+  const closeQuickActionBtn = document.getElementById('close-quick-action-modal-btn');
+  if (closeQuickActionBtn) closeQuickActionBtn.addEventListener('click', () => document.getElementById('quick-action-modal').classList.add('hidden'));
+  const quickNewChatBtn = document.getElementById('quick-new-chat-btn');
+  if (quickNewChatBtn) quickNewChatBtn.addEventListener('click', () => {
+    document.getElementById('quick-action-modal').classList.add('hidden');
+    document.getElementById('new-chat-modal').classList.remove('hidden');
+    document.getElementById('peer-number-input').focus();
+  });
+  const quickSupportBtn = document.getElementById('quick-support-btn');
+  if (quickSupportBtn) quickSupportBtn.addEventListener('click', () => {
+    document.getElementById('quick-action-modal').classList.add('hidden');
+    openSupportTicketModal();
+  });
+  const closeNewChatBtn = document.getElementById('close-new-chat-modal-btn');
+  if (closeNewChatBtn) closeNewChatBtn.addEventListener('click', () => document.getElementById('new-chat-modal').classList.add('hidden'));
+  const closeSupportTicketBtn = document.getElementById('close-support-ticket-modal-btn');
+  if (closeSupportTicketBtn) closeSupportTicketBtn.addEventListener('click', () => document.getElementById('support-ticket-modal').classList.add('hidden'));
+  const submitSupportTicketBtn = document.getElementById('submit-support-ticket-btn');
+  if (submitSupportTicketBtn) submitSupportTicketBtn.addEventListener('click', handleCreateSupportTicket);
+  const supportTicketCreateBtn = document.getElementById('support-ticket-create-btn');
+  if (supportTicketCreateBtn) supportTicketCreateBtn.addEventListener('click', openSupportTicketModal);
+
+  const chatOptionsBtn = document.getElementById('chat-options-btn');
+  if (chatOptionsBtn) chatOptionsBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    document.getElementById('chat-options-menu').classList.toggle('hidden');
+  });
+
+  document.addEventListener('click', (e) => {
+    const sidebarDropdown = document.getElementById('sidebar-dropdown');
+    const chatOptionsMenu = document.getElementById('chat-options-menu');
+    if (sidebarDropdown && !sidebarDropdown.contains(e.target) && e.target.id !== 'wa-menu-btn') {
+      sidebarDropdown.classList.add('hidden');
+    }
+    if (chatOptionsMenu && !chatOptionsMenu.contains(e.target) && e.target.id !== 'chat-options-btn') {
+      chatOptionsMenu.classList.add('hidden');
+    }
+  });
 
   document.getElementById('logout-btn').addEventListener('click', handleLogout);
   document.getElementById('mobile-logout-btn').addEventListener('click', handleLogout);
@@ -2247,8 +2285,12 @@ function setupEventListeners() {
     }
     checkIosPwaNotice();
     checkPushSubscriptionState();
+    loadPasskeys();
+    loadChatOverview();
     const stSel = document.getElementById('stealth-mode-select');
     if (stSel) stSel.value = currentStealthMode;
+    const sidebarDropdown = document.getElementById('sidebar-dropdown');
+    if (sidebarDropdown) sidebarDropdown.classList.add('hidden');
     document.getElementById('settings-modal').classList.remove('hidden');
   });
   document.getElementById('close-settings-modal-btn').addEventListener('click', () => {
@@ -2442,11 +2484,10 @@ function setupEventListeners() {
     });
   }
 
-  // Self Destruct Timer Selector
-  document.getElementById('self-destruct-select').addEventListener('change', (e) => {
-    activeSelfDestructTimer = e.target.value;
-    showToast(`Nachrichten-Timer für diesen Chat: ${e.target.options[e.target.selectedIndex].text}`);
-  });
+  // Chat-Aufbewahrung (gilt für den gesamten Chat, wird in D1 gespeichert)
+  document.getElementById('self-destruct-select').addEventListener('change', handleChatRetentionSelectChange);
+  const deleteAllChatsBtn = document.getElementById('delete-all-chats-btn');
+  if (deleteAllChatsBtn) deleteAllChatsBtn.addEventListener('click', handleDeleteAllChats);
 
   // Typing Indicator Input Trigger
   document.getElementById('message-input').addEventListener('input', handleTypingInput);
@@ -2488,6 +2529,76 @@ function setupEventListeners() {
 
 // --- REGISTRATION & INVITE CODE VERIFICATION ---
 
+function getSavedLogin() {
+  try {
+    const raw = localStorage.getItem(SAVED_LOGIN_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function showAuthTab(tab) {
+  const loginPanel = document.getElementById('auth-login-panel');
+  const registerPanel = document.getElementById('auth-register-panel');
+  const loginTab = document.getElementById('show-login-modal-btn');
+  const registerTab = document.getElementById('show-register-modal-btn');
+  if (!loginPanel || !registerPanel) return;
+
+  const isLogin = tab !== 'register';
+  loginPanel.classList.toggle('hidden', !isLogin);
+  registerPanel.classList.toggle('hidden', isLogin);
+  if (loginTab) {
+    loginTab.classList.toggle('active', isLogin);
+    loginTab.setAttribute('aria-selected', isLogin ? 'true' : 'false');
+  }
+  if (registerTab) {
+    registerTab.classList.toggle('active', !isLogin);
+    registerTab.setAttribute('aria-selected', isLogin ? 'false' : 'true');
+  }
+}
+
+function initAuthUI() {
+  const saved = getSavedLogin();
+  const identifierGroup = document.getElementById('login-identifier-group');
+  const identifierInput = document.getElementById('login-user-identifier');
+  const banner = document.getElementById('saved-login-banner');
+  const savedName = document.getElementById('saved-login-name');
+  const remember = document.getElementById('login-remember-checkbox');
+
+  if (saved && saved.identifier) {
+    if (identifierInput) identifierInput.value = saved.identifier;
+    if (identifierGroup) identifierGroup.classList.add('hidden');
+    if (banner) banner.classList.remove('hidden');
+    if (savedName) savedName.textContent = saved.label || saved.identifier;
+    if (remember) remember.checked = true;
+    showAuthTab('login');
+    setTimeout(() => {
+      const pwd = document.getElementById('login-password');
+      if (pwd) pwd.focus();
+    }, 120);
+  } else {
+    if (identifierGroup) identifierGroup.classList.remove('hidden');
+    if (banner) banner.classList.add('hidden');
+    if (remember) remember.checked = false;
+  }
+}
+
+function handleSwitchAccount() {
+  localStorage.removeItem(SAVED_LOGIN_KEY);
+  const identifierGroup = document.getElementById('login-identifier-group');
+  const identifierInput = document.getElementById('login-user-identifier');
+  const banner = document.getElementById('saved-login-banner');
+  const remember = document.getElementById('login-remember-checkbox');
+  if (identifierGroup) identifierGroup.classList.remove('hidden');
+  if (identifierInput) {
+    identifierInput.value = '';
+    identifierInput.focus();
+  }
+  if (banner) banner.classList.add('hidden');
+  if (remember) remember.checked = false;
+}
+
 function openRegisterModal() {
   document.getElementById('register-status').textContent = '';
   document.getElementById('reg-username').value = '';
@@ -2505,7 +2616,12 @@ function openRegisterModal() {
     credsStep.classList.remove('hidden');
   }
 
-  document.getElementById('register-modal').classList.remove('hidden');
+  showAuthTab('register');
+}
+
+function openLoginModal() {
+  showAuthTab('login');
+  initAuthUI();
 }
 
 async function handleVerifyInviteCode() {
@@ -2595,8 +2711,8 @@ async function handleRegistration() {
     localKeyPair = keyPair;
     localPubKeyB64 = pubKeyB64;
 
+    localStorage.removeItem(SAVED_LOGIN_KEY);
     await saveSessionData();
-    document.getElementById('register-modal').classList.add('hidden');
     showToast(`Registrierung erfolgreich! Haupt-ID: ${mainNumber}`);
     initMainChatUI();
 
@@ -2612,7 +2728,9 @@ async function handleRegistration() {
 }
 
 async function handleLogin() {
-  const identifier = document.getElementById('login-user-identifier').value.trim();
+  const savedLogin = getSavedLogin();
+  const identifierInput = document.getElementById('login-user-identifier');
+  const identifier = (identifierInput && identifierInput.value.trim()) || (savedLogin && savedLogin.identifier) || '';
   const password = document.getElementById('login-password').value;
   const statusEl = document.getElementById('login-status');
   const submitBtn = document.getElementById('submit-login-btn');
@@ -2691,8 +2809,17 @@ async function handleLogin() {
     localKeyPair = { publicKey, privateKey };
     localPubKeyB64 = pubKeyB64;
 
+    const remember = document.getElementById('login-remember-checkbox');
+    if (remember && remember.checked) {
+      localStorage.setItem(SAVED_LOGIN_KEY, JSON.stringify({
+        identifier: data.user.username,
+        label: data.user.username
+      }));
+    } else {
+      localStorage.removeItem(SAVED_LOGIN_KEY);
+    }
+
     await saveSessionData();
-    document.getElementById('login-modal').classList.add('hidden');
     showToast("Erfolgreich angemeldet!");
     initMainChatUI();
 
@@ -2708,16 +2835,16 @@ async function handleLogin() {
 }
 
 function handleLogout() {
-  cleanupTemporaryUnreadMessages();
   clearSessionData();
   showToast("Abgemeldet & Keys aus RAM gelöscht");
   location.reload();
 }
 
 function handleEmergencyLock() {
-  cleanupTemporaryUnreadMessages();
+  if (currentUser) localStorage.removeItem(PASSKEY_KEY_PREFIX + currentUser.id);
+  localStorage.removeItem(SAVED_LOGIN_KEY);
   clearSessionData();
-  showToast("🚨 Emergency Lock: Session & Keys unwiderruflich aus RAM gelöscht!", true);
+  showToast("Emergency Lock: Session & Keys unwiderruflich aus RAM gelöscht!", true);
   location.reload();
 }
 
@@ -2756,7 +2883,7 @@ function filterSidebarAndChat(query) {
 }
 
 let inactivityTimer = null;
-let currentAutoLockSetting = '5m';
+let currentAutoLockSetting = 'off';
 
 function resetInactivityTimer() {
   if (inactivityTimer) clearTimeout(inactivityTimer);
@@ -2828,13 +2955,342 @@ async function handleUnlockSession(e) {
       const lockOverlay = document.getElementById('auto-lock-overlay');
       if (lockOverlay) lockOverlay.classList.add('hidden');
       if (pwdInput) pwdInput.value = '';
-      showToast('Session erfolgreich entsperrt 🔓');
+      showToast('Session erfolgreich entsperrt');
       resetInactivityTimer();
     } else {
       showToast('Falsches Passwort!', true);
     }
   } catch (err) {
     showToast('Entsperren fehlgeschlagen.', true);
+  }
+}
+
+// --- SUPPORT TICKETS ---
+
+function openSupportTicketModal() {
+  const modal = document.getElementById('support-ticket-modal');
+  if (!modal) return;
+  const statusEl = document.getElementById('support-ticket-status');
+  if (statusEl) statusEl.textContent = '';
+  const subject = document.getElementById('ticket-subject-input');
+  const message = document.getElementById('ticket-message-input');
+  const category = document.getElementById('ticket-category-select');
+  if (subject) subject.value = '';
+  if (message) message.value = '';
+  if (category) category.value = 'Allgemein';
+  modal.classList.remove('hidden');
+  setTimeout(() => { if (subject) subject.focus(); }, 100);
+}
+
+async function handleCreateSupportTicket() {
+  const subject = document.getElementById('ticket-subject-input').value.trim();
+  const category = document.getElementById('ticket-category-select').value;
+  const message = document.getElementById('ticket-message-input').value.trim();
+  const statusEl = document.getElementById('support-ticket-status');
+  const submitBtn = document.getElementById('submit-support-ticket-btn');
+
+  if (!subject || !message) {
+    if (statusEl) statusEl.textContent = 'Bitte Betreff und Nachricht ausfüllen.';
+    return;
+  }
+
+  if (submitBtn) submitBtn.disabled = true;
+  if (statusEl) statusEl.textContent = 'Ticket wird erstellt...';
+
+  try {
+    const res = await fetch('/api/support/tickets', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {})
+      },
+      body: JSON.stringify({ subject, category, message })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Ticket konnte nicht erstellt werden.');
+
+    document.getElementById('support-ticket-modal').classList.add('hidden');
+    showToast('Support-Ticket erstellt! Das Team antwortet dir hier im Messenger.');
+
+    saveChatMessage('11111111', {
+      id: data.ticket.id,
+      sender_number: currentUser.main_number,
+      recipient_number: '11111111',
+      text: `[${category}] ${subject}\n\n${message}`,
+      type: 'own',
+      timestamp: Date.now(),
+      status: 'sent'
+    });
+
+    const contact = await addOrResolveContact('11111111', { allowSupport: true });
+    if (contact) selectContact(contact);
+  } catch (err) {
+    if (statusEl) statusEl.textContent = err.message;
+    showToast(err.message, true);
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
+  }
+}
+
+// --- PASSKEYS (SimpleWebAuthn) ---
+
+function isPasskeySupported() {
+  return !!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.create);
+}
+
+async function loadSimpleWebAuthnBrowser() {
+  if (window.SimpleWebAuthnBrowser) return window.SimpleWebAuthnBrowser;
+  if (!simpleWebAuthnBrowserPromise) {
+    simpleWebAuthnBrowserPromise = import('/vendor/simplewebauthn-browser.js').then(() => window.SimpleWebAuthnBrowser);
+  }
+  return simpleWebAuthnBrowserPromise;
+}
+
+async function savePasskeyLocalKey(userId) {
+  if (!currentUser || !localKeyPair || !userId) return;
+  try {
+    const jwkPriv = await window.crypto.subtle.exportKey('jwk', localKeyPair.privateKey);
+    localStorage.setItem(PASSKEY_KEY_PREFIX + userId, JSON.stringify({
+      pubKeyB64: localPubKeyB64,
+      privKeyJwkB64: btoa(JSON.stringify(jwkPriv))
+    }));
+  } catch (e) {
+    console.warn('Passkey local key could not be stored:', e);
+  }
+}
+
+function loadPasskeyLocalKey(userId) {
+  try {
+    const raw = localStorage.getItem(PASSKEY_KEY_PREFIX + userId);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function importPrivateKeyJwkB64(privKeyJwkB64) {
+  const jwk = JSON.parse(atob(privKeyJwkB64));
+  return window.crypto.subtle.importKey(
+    'jwk',
+    jwk,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    true,
+    ['deriveKey', 'deriveBits']
+  );
+}
+
+async function completePasskeyLogin(data, keyData) {
+  const privateKey = await importPrivateKeyJwkB64(keyData.privKeyJwkB64);
+  const publicKey = await importPublicKey(data.profile.public_key || keyData.pubKeyB64);
+
+  currentUser = data.user;
+  userProfile = data.profile;
+  accessToken = data.access_token;
+  localKeyPair = { publicKey, privateKey };
+  localPubKeyB64 = data.profile.public_key || keyData.pubKeyB64;
+
+  await saveSessionData();
+  const modal = document.getElementById('passkey-password-modal');
+  if (modal) modal.classList.add('hidden');
+  pendingPasskeyLogin = null;
+  showToast('Mit Passkey angemeldet!');
+  initMainChatUI();
+}
+
+async function handlePasskeyLogin() {
+  const statusEl = document.getElementById('login-status');
+  const btn = document.getElementById('passkey-login-btn');
+
+  if (!isPasskeySupported()) {
+    if (statusEl) statusEl.textContent = 'Passkeys werden von diesem Browser nicht unterstützt.';
+    return;
+  }
+
+  const identifierInput = document.getElementById('login-user-identifier');
+  const identifier = identifierInput ? identifierInput.value.trim() : '';
+
+  if (btn) btn.disabled = true;
+  if (statusEl) statusEl.textContent = 'Passkey wird geprüft...';
+
+  try {
+    const optionsRes = await fetch('/api/passkeys/login/options', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(identifier ? { identifier } : {})
+    });
+    const optionsData = await optionsRes.json();
+    if (!optionsRes.ok) throw new Error(optionsData.error || 'Passkey-Anmeldung konnte nicht gestartet werden.');
+
+    const { startAuthentication } = await loadSimpleWebAuthnBrowser();
+    const response = await startAuthentication({ optionsJSON: optionsData.options });
+
+    const verifyRes = await fetch('/api/passkeys/login/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ flowId: optionsData.flowId, response })
+    });
+    const data = await verifyRes.json();
+    if (!verifyRes.ok) throw new Error(data.error || 'Passkey-Anmeldung fehlgeschlagen.');
+
+    const localKey = loadPasskeyLocalKey(data.user.id);
+    if (localKey) {
+      await completePasskeyLogin(data, localKey);
+    } else {
+      pendingPasskeyLogin = data;
+      const modal = document.getElementById('passkey-password-modal');
+      if (modal) modal.classList.remove('hidden');
+      const pwdInput = document.getElementById('passkey-password-input');
+      if (pwdInput) {
+        pwdInput.value = '';
+        pwdInput.focus();
+      }
+      if (statusEl) statusEl.textContent = '';
+    }
+  } catch (err) {
+    if (statusEl) statusEl.textContent = err.message;
+    showToast(err.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function handlePasskeyPasswordSubmit() {
+  const pwdInput = document.getElementById('passkey-password-input');
+  const statusEl = document.getElementById('passkey-password-status');
+  const password = pwdInput ? pwdInput.value : '';
+
+  if (!pendingPasskeyLogin || !password) {
+    if (statusEl) statusEl.textContent = 'Bitte Passwort eingeben.';
+    return;
+  }
+
+  try {
+    const privateKey = await decryptPrivateKey(pendingPasskeyLogin.profile.encrypted_private_key, password);
+    const publicKey = await importPublicKey(pendingPasskeyLogin.profile.public_key);
+
+    currentUser = pendingPasskeyLogin.user;
+    userProfile = pendingPasskeyLogin.profile;
+    accessToken = pendingPasskeyLogin.access_token;
+    localKeyPair = { publicKey, privateKey };
+    localPubKeyB64 = pendingPasskeyLogin.profile.public_key;
+
+    await savePasskeyLocalKey(currentUser.id);
+    await saveSessionData();
+
+    const modal = document.getElementById('passkey-password-modal');
+    if (modal) modal.classList.add('hidden');
+    pendingPasskeyLogin = null;
+    showToast('Passkey entsperrt und angemeldet!');
+    initMainChatUI();
+  } catch (err) {
+    if (statusEl) statusEl.textContent = 'Passwort falsch oder Schlüssel konnte nicht entschlüsselt werden.';
+  }
+}
+
+async function handleCreatePasskey() {
+  if (!currentUser) return;
+  const statusEl = document.getElementById('passkey-status');
+  const btn = document.getElementById('passkey-create-btn');
+
+  if (!isPasskeySupported()) {
+    if (statusEl) statusEl.textContent = 'Passkeys werden von diesem Browser nicht unterstützt.';
+    return;
+  }
+
+  if (btn) btn.disabled = true;
+  if (statusEl) statusEl.textContent = 'Passkey wird angelegt...';
+
+  try {
+    const optionsRes = await fetch('/api/passkeys/register/options', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {})
+      }
+    });
+    const optionsData = await optionsRes.json();
+    if (!optionsRes.ok) throw new Error(optionsData.error || 'Passkey konnte nicht gestartet werden.');
+
+    const { startRegistration } = await loadSimpleWebAuthnBrowser();
+    const response = await startRegistration({ optionsJSON: optionsData.options });
+
+    const verifyRes = await fetch('/api/passkeys/register/verify', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {})
+      },
+      body: JSON.stringify({ flowId: optionsData.flowId, response, name: 'Dieses Gerät' })
+    });
+    const data = await verifyRes.json();
+    if (!verifyRes.ok) throw new Error(data.error || 'Passkey konnte nicht gespeichert werden.');
+
+    await savePasskeyLocalKey(currentUser.id);
+    if (statusEl) statusEl.textContent = 'Passkey erfolgreich angelegt.';
+    showToast('Passkey angelegt! Du kannst dich jetzt damit anmelden.');
+    await loadPasskeys();
+  } catch (err) {
+    if (statusEl) statusEl.textContent = err.message;
+    showToast(err.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function loadPasskeys() {
+  const list = document.getElementById('passkey-list');
+  if (!list || !currentUser) return;
+  list.innerHTML = '<li class="passkey-empty">Lade Passkeys...</li>';
+
+  try {
+    const res = await fetch('/api/passkeys', {
+      headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {}
+    });
+    const passkeys = await res.json();
+    if (!res.ok) throw new Error(passkeys.error || 'Passkeys konnten nicht geladen werden.');
+    renderPasskeys(Array.isArray(passkeys) ? passkeys : []);
+  } catch (err) {
+    list.innerHTML = `<li class="passkey-empty">${escapeHtml(err.message)}</li>`;
+  }
+}
+
+function renderPasskeys(passkeys) {
+  const list = document.getElementById('passkey-list');
+  if (!list) return;
+  if (!passkeys.length) {
+    list.innerHTML = '<li class="passkey-empty">Noch kein Passkey auf diesem Konto.</li>';
+    return;
+  }
+
+  list.innerHTML = passkeys.map(p => {
+    const date = p.created_at ? new Date(p.created_at).toLocaleDateString() : '';
+    const type = p.device_type === 'multiDevice' ? 'Synchronisiert' : 'Dieses Gerät';
+    return `<li class="passkey-item">
+      <div><strong>${escapeHtml(p.name || 'Passkey')}</strong><small>${escapeHtml(type)}${date ? ' · ' + escapeHtml(date) : ''}</small></div>
+      <button type="button" class="text-btn danger-text" data-passkey-id="${escapeHtml(p.id)}">Entfernen</button>
+    </li>`;
+  }).join('');
+
+  list.querySelectorAll('[data-passkey-id]').forEach(btn => {
+    btn.addEventListener('click', () => handleDeletePasskey(btn.dataset.passkeyId));
+  });
+}
+
+async function handleDeletePasskey(passkeyId) {
+  if (!passkeyId || !currentUser) return;
+  if (!confirm('Diesen Passkey wirklich entfernen? Du kannst dich danach nur noch mit Passwort anmelden.')) return;
+
+  try {
+    const res = await fetch(`/api/passkeys?id=${encodeURIComponent(passkeyId)}`, {
+      method: 'DELETE',
+      headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {}
+    });
+    if (!res.ok) throw new Error('Passkey konnte nicht entfernt werden.');
+    localStorage.removeItem(PASSKEY_KEY_PREFIX + currentUser.id);
+    showToast('Passkey entfernt.');
+    await loadPasskeys();
+  } catch (err) {
+    showToast(err.message, true);
   }
 }
 
@@ -2865,10 +3321,12 @@ async function initMainChatUI() {
   resetInactivityTimer();
   await fetchMyBurnerNumbers();
   updateSenderDropdown();
-  await loadContactsFromSupabase();
+  loadDeletedContactMarkers();
+  await loadContactsFromApi();
   loadGroupsFromStorage();
   connectRealtimeWebSocket();
-  fetchAndProcessUnreadMessages();
+  await loadChatOverview();
+  startChatSyncLoop();
   checkUrlRouteRedirect();
 }
 
@@ -2893,13 +3351,16 @@ function saveGroupsToStorage() {
 }
 
 function openCreateGroupModal() {
+  const quickModal = document.getElementById('quick-action-modal');
+  if (quickModal) quickModal.classList.add('hidden');
   const checklist = document.getElementById('group-members-checklist');
   checklist.innerHTML = '';
+  const groupContacts = contacts.filter(c => !c.isSupport);
 
-  if (contacts.length === 0) {
+  if (groupContacts.length === 0) {
     checklist.innerHTML = '<p class="modal-subtext" style="text-align: center; padding: 12px;">Keine Kontakte vorhanden. Füge zuerst Kontakte hinzu.</p>';
   } else {
-    contacts.forEach(c => {
+    groupContacts.forEach(c => {
       const row = document.createElement('label');
       row.className = 'group-member-checkbox-row';
       const displayName = c.nickname ? `${c.nickname} (${c.number})` : c.number;
@@ -2964,7 +3425,7 @@ function renderGroupsList() {
     const displayName = escapeHtml(g.name);
 
     li.innerHTML = `
-      <div class="avatar avatar-group">👥</div>
+      <div class="avatar avatar-group"><svg class="ui-icon"><use href="#i-users"></use></svg></div>
       <div class="contact-details">
         <span class="contact-name">${displayName}</span>
         <span class="contact-id">${g.members.length + 1} Mitglieder</span>
@@ -2992,7 +3453,7 @@ function selectGroup(group) {
     document.getElementById('sidebar').classList.add('mobile-hidden');
   }
 
-  document.getElementById('active-avatar').textContent = '👥';
+  document.getElementById('active-avatar').innerHTML = '<svg class="ui-icon"><use href="#i-users"></use></svg>';
   document.getElementById('active-contact-name').textContent = `Gruppe: ${group.name}`;
 
   loadAndRenderGroupHistory(group.id);
@@ -3065,11 +3526,14 @@ async function loadAdminSupportTickets() {
     tickets.forEach(ticket => {
       const tr = document.createElement('tr');
       const dateStr = ticket.updated_at ? new Date(ticket.updated_at).toLocaleString() : '-';
-      const msgSnippet = ticket.message ? escapeHtml(ticket.message.length > 50 ? ticket.message.substring(0, 50) + '...' : ticket.message) : '<em>Keine Nachricht</em>';
+      const rawMessage = ticket.message || '';
+      const msgSnippet = rawMessage ? escapeHtml(rawMessage.length > 70 ? rawMessage.substring(0, 70) + '...' : rawMessage) : '<em>Keine Nachricht</em>';
+      const subjectLine = ticket.subject ? `<strong>${escapeHtml(ticket.subject)}</strong><br>` : '';
+      const categoryLine = ticket.category ? `<span class="ticket-category">${escapeHtml(ticket.category)}</span> ` : '';
 
       tr.innerHTML = `
         <td><code>${escapeHtml(ticket.user_number || ticket.id)}</code></td>
-        <td style="max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${msgSnippet}</td>
+        <td style="max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${subjectLine}${categoryLine}${msgSnippet}</td>
         <td><span class="status-badge badge-${(ticket.ticket_status || ticket.status || 'open') === 'open' ? 'inactive' : 'active'}">${escapeHtml(ticket.ticket_status || ticket.status || 'open')}</span></td>
         <td>${dateStr}</td>
         <td style="display: flex; gap: 4px; align-items: center;">
@@ -3078,7 +3542,7 @@ async function loadAdminSupportTickets() {
             <option value="in_progress" ${(ticket.ticket_status || ticket.status) === 'in_progress' ? 'selected' : ''}>In Bearbeitung</option>
             <option value="resolved" ${(ticket.ticket_status || ticket.status) === 'resolved' ? 'selected' : ''}>Gelöst</option>
           </select>
-          <button class="btn primary-btn open-support-reply-btn" style="padding: 4px 8px; font-size: 11px; width: auto;" data-user-number="${escapeHtml(ticket.user_number)}">Antworten / Chat</button>
+          <button class="btn primary-btn open-support-reply-btn" style="padding: 4px 8px; font-size: 11px; width: auto;" data-user-number="${escapeHtml(ticket.user_number)}" data-ticket-id="${escapeHtml(ticket.id)}">Antworten / Chat</button>
         </td>
       `;
       tbody.appendChild(tr);
@@ -3108,6 +3572,7 @@ async function loadAdminSupportTickets() {
     tbody.querySelectorAll('.open-support-reply-btn').forEach(btn => {
       btn.onclick = (e) => {
         const userNum = e.target.dataset.userNumber;
+        const ticketId = e.target.dataset.ticketId;
         if (userNum) {
           const replyText = prompt(`Antwort an Support-Ticket ${userNum} eingeben (oder Leerlassen, um nur Chat zu öffnen):`);
           if (replyText !== null) {
@@ -3116,6 +3581,7 @@ async function loadAdminSupportTickets() {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
+                  ticket_id: ticketId,
                   user_number: userNum,
                   status: 'in_progress',
                   reply_message: replyText.trim()
@@ -3165,7 +3631,7 @@ async function openAdminDashboard() {
   if (!currentUser || !userProfile || !userProfile.is_admin) {
     showToast('Admin-Zugriff verweigert. Bitte melde dich mit einem Admin-Konto an.', true);
     if (!currentUser) {
-      document.getElementById('login-modal').classList.remove('hidden');
+      showAuthTab('login');
     }
     return;
   }
@@ -3493,7 +3959,7 @@ async function handleToggleFreezeUser(userId, newDisabledState) {
 
 // --- CONTACT MANAGEMENT & NICKNAMES ---
 
-async function loadContactsFromSupabase() {
+async function loadContactsFromApi() {
   if (!currentUser) return;
   try {
     const res = await fetch(`/api/contacts?user_id=${currentUser.id}`, {
@@ -3507,12 +3973,19 @@ async function loadContactsFromSupabase() {
           const resKey = await fetch(`/api/profiles/resolve?number=${item.contact_number}`);
           if (resKey.ok) {
             const keyData = await resKey.json();
-            const peerKey = await importPublicKey(keyData.public_key);
-            const sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerKey);
+            const isSupportContact = !!keyData.isSupport || item.contact_number === '11111111' || item.contact_number === '00000000';
+            let sharedKey = null;
+            if (!isSupportContact) {
+              const peerKey = await importPublicKey(keyData.public_key);
+              sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerKey);
+            }
             contacts.push({
               number: item.contact_number,
-              nickname: item.nickname || null,
+              username: keyData.username || null,
+              display_name: keyData.display_name || null,
+              nickname: item.nickname || (isSupportContact ? 'Support' : null),
               isBurner: keyData.isBurner,
+              isSupport: isSupportContact,
               pubKeyB64: keyData.public_key,
               sharedKey: sharedKey
             });
@@ -3528,7 +4001,7 @@ async function loadContactsFromSupabase() {
   }
 }
 
-async function saveContactToSupabase(contactNumber, nickname = null) {
+async function saveContactToApi(contactNumber, nickname = null) {
   if (!currentUser) return;
   try {
     await fetch('/api/contacts', {
@@ -3544,11 +4017,11 @@ async function saveContactToSupabase(contactNumber, nickname = null) {
       })
     });
   } catch (err) {
-    console.error("Save contact to Supabase error:", err);
+    console.error("Save contact error:", err);
   }
 }
 
-async function deleteContactFromSupabase(contactNumber) {
+async function deleteContactFromApi(contactNumber) {
   if (!currentUser) return;
   try {
     await fetch(`/api/contacts?user_id=${currentUser.id}&contact_number=${contactNumber}`, {
@@ -3573,14 +4046,19 @@ function renderContacts() {
     const li = document.createElement('li');
     li.className = `contact-item ${activeContact && activeContact.number === c.number ? 'active' : ''}`;
     const displayName = c.nickname ? escapeHtml(c.nickname) : c.number;
-    const tag = c.isBurner ? '<span class="contact-type-tag">Burner</span>' : '';
+    const tag = c.isBurner ? '<span class="contact-type-tag">Burner</span>' : (c.isSupport ? '<span class="contact-type-tag">Support</span>' : '');
     const founderBadge = getFounderBadgeHtml(c.username || c.nickname || '');
+    const history = getChatHistory(c.number);
+    const lastMsg = history.length ? history[history.length - 1] : null;
+    let preview = lastMsg && lastMsg.text ? String(lastMsg.text).replace(/\s+/g, ' ').trim() : `ID: ${c.number}`;
+    if (preview.startsWith('{')) preview = 'Nachricht';
+    if (preview.length > 46) preview = preview.slice(0, 46) + '…';
 
     li.innerHTML = `
-      <div class="avatar">${displayName.slice(0, 2).toUpperCase()}</div>
+      <div class="avatar">${c.isSupport ? '<svg class="ui-icon"><use href="#i-ticket"></use></svg>' : displayName.slice(0, 2).toUpperCase()}</div>
       <div class="contact-details">
         <span class="contact-name">${displayName} ${founderBadge}</span>
-        <span class="contact-id">ID: ${c.number}</span>
+        <span class="contact-preview">${escapeHtml(preview)}</span>
       </div>
       ${tag}
     `;
@@ -3599,20 +4077,31 @@ async function handleAddContact() {
   }
 
   try {
-    await addOrResolveContact(rawInput);
+    await addOrResolveContact(rawInput, { persist: true });
     input.value = '';
+    const modal = document.getElementById('new-chat-modal');
+    if (modal) modal.classList.add('hidden');
   } catch (err) {
     showToast(`Fehler beim Auflösen: ${err.message}`, true);
   }
 }
 
-async function addOrResolveContact(rawNumber) {
+async function addOrResolveContact(rawNumber, options = {}) {
   let cleanNumber = String(rawNumber).trim();
   if (cleanNumber === '111111' || cleanNumber === '000000') cleanNumber = '11111111';
 
+  const isSupportNumber = cleanNumber === '11111111' || cleanNumber === '00000000' || cleanNumber.toLowerCase() === 'support';
+  if (isSupportNumber && options.allowSupport !== true) {
+    openSupportTicketModal();
+    return null;
+  }
+
   let existing = contacts.find(c => c.number === cleanNumber || (c.username && c.username.toLowerCase() === cleanNumber.toLowerCase()));
   if (existing) {
-    selectContact(existing);
+    if (!options.silent) {
+      unmarkContactDeleted(existing.number);
+      selectContact(existing);
+    }
     return existing;
   }
 
@@ -3626,10 +4115,9 @@ async function addOrResolveContact(rawNumber) {
   const targetNumber = data.number || cleanNumber;
   let peerPubKeyObj = null;
   let sharedKey = null;
+  const resolvedIsSupport = !!data.isSupport || targetNumber === '11111111' || targetNumber === '00000000';
 
-  const isSupportNumber = targetNumber === '11111111' || targetNumber === '00000000' || cleanNumber === '11111111' || cleanNumber === '00000000';
-
-  if (!isSupportNumber) {
+  if (!resolvedIsSupport) {
     try {
       peerPubKeyObj = await importPublicKey(data.public_key);
       sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerPubKeyObj);
@@ -3638,7 +4126,7 @@ async function addOrResolveContact(rawNumber) {
     }
   }
 
-  const initialNickname = (data.share_profile && data.display_name) ? data.display_name : (data.isSupport ? 'Offizieller Support' : null);
+  const initialNickname = (data.share_profile && data.display_name) ? data.display_name : (resolvedIsSupport ? 'Support' : null);
 
   const newContact = {
     number: targetNumber,
@@ -3648,27 +4136,37 @@ async function addOrResolveContact(rawNumber) {
     share_profile: data.share_profile,
     nickname: initialNickname,
     isBurner: !!data.isBurner,
-    isSupport: !!data.isSupport,
+    isSupport: resolvedIsSupport,
     pubKeyB64: data.public_key,
     sharedKey: sharedKey
   };
 
   contacts.push(newContact);
+  if (!resolvedIsSupport && !options.silent) unmarkContactDeleted(targetNumber);
+  // Nur explizit vom Nutzer gestartete Chats dauerhaft speichern (nicht z. B. Call-Signale).
+  if (options.persist && !resolvedIsSupport) {
+    await saveContactToApi(targetNumber, newContact.nickname);
+  }
   renderContacts();
-  selectContact(newContact);
-
-  showSavePromptBar(targetNumber);
+  if (!options.silent) selectContact(newContact);
+  if (!options.silent && !resolvedIsSupport) showSavePromptBar(targetNumber);
   return newContact;
 }
 
 function checkUrlRouteRedirect() {
   const path = window.location.pathname;
   const urlParams = new URLSearchParams(window.location.search);
-  const targetId = urlParams.get('id') || (path === '/support' ? '11111111' : null);
+
+  if (path === '/support' && currentUser) {
+    openSupportTicketModal();
+    return;
+  }
+
+  const targetId = urlParams.get('id');
 
   if (targetId && currentUser) {
     const cleanId = (targetId === '111111' || targetId === '000000') ? '11111111' : targetId;
-    addOrResolveContact(cleanId).then(contact => {
+    addOrResolveContact(cleanId, { persist: true, silent: true }).then(contact => {
       if (contact) {
         selectContact(contact);
       }
@@ -3689,7 +4187,7 @@ function showSavePromptBar(number) {
 
 async function handleSavePromptContact() {
   if (!activeContact) return;
-  await saveContactToSupabase(activeContact.number, activeContact.nickname);
+  await saveContactToApi(activeContact.number, activeContact.nickname);
   document.getElementById('contact-prompt-bar').classList.add('hidden');
   showToast(`Nummer ${activeContact.number} in Kontakten gespeichert.`);
 }
@@ -3706,7 +4204,7 @@ async function handleSaveNickname() {
   const newNickname = document.getElementById('nickname-input').value.trim();
   activeContact.nickname = newNickname || null;
 
-  await saveContactToSupabase(activeContact.number, activeContact.nickname);
+  await saveContactToApi(activeContact.number, activeContact.nickname);
   renderContacts();
   selectContact(activeContact);
 
@@ -3717,8 +4215,11 @@ async function handleSaveNickname() {
 async function handleDeleteContact() {
   if (!activeContact) return;
   if (confirm(`Möchtest du ${activeContact.nickname || activeContact.number} wirklich aus den Kontakten entfernen?`)) {
-    await deleteContactFromSupabase(activeContact.number);
-    contacts = contacts.filter(c => c.number !== activeContact.number);
+    const deletedNumber = activeContact.number;
+    await deleteContactFromApi(deletedNumber);
+    // Merken, damit der Chat nicht beim nächsten D1-Abgleich automatisch wieder auftaucht.
+    markContactDeleted(deletedNumber);
+    contacts = contacts.filter(c => c.number !== deletedNumber);
     activeContact = null;
     renderContacts();
 
@@ -3740,29 +4241,38 @@ function selectContact(contact) {
   document.getElementById('empty-state').classList.add('hidden');
   document.getElementById('chat-header').classList.remove('hidden');
   document.getElementById('messages-container').classList.remove('hidden');
-  document.getElementById('send-message-form').classList.remove('hidden');
 
   if (window.innerWidth <= 768) {
     document.getElementById('sidebar').classList.add('mobile-hidden');
   }
 
-  const isSupportChat = contact.number === '11111111' || contact.number === '00000000';
+  const isSupportChat = contact.number === '11111111' || contact.number === '00000000' || contact.isSupport;
   const supportBanner = document.getElementById('support-disclaimer-banner');
   if (supportBanner) {
-    if (isSupportChat) {
-      supportBanner.classList.remove('hidden');
-    } else {
-      supportBanner.classList.add('hidden');
-    }
+    supportBanner.classList.toggle('hidden', !isSupportChat);
   }
+
+  const sendForm = document.getElementById('send-message-form');
+  if (sendForm) sendForm.classList.toggle('hidden', isSupportChat);
+  ['start-audio-call-btn', 'start-video-call-btn'].forEach(id => {
+    const btn = document.getElementById(id);
+    if (btn) btn.classList.toggle('hidden', isSupportChat);
+  });
 
   const displayName = isSupportChat ? 'Offizieller Support (11111111)' : (contact.nickname ? `${contact.nickname} (${contact.number})` : `Chat ID: ${contact.number}`);
   const founderBadge = getFounderBadgeHtml(contact.username || contact.nickname || '');
-  const supportBadge = isSupportChat ? '<span class="badge-supporter">🛡️ Support</span>' : '';
+  const supportBadge = isSupportChat ? '<span class="badge-supporter">Support</span>' : '';
 
-  document.getElementById('active-avatar').textContent = isSupportChat ? '🛡️' : (contact.nickname || contact.number).slice(0, 2).toUpperCase();
+  const activeAvatar = document.getElementById('active-avatar');
+  if (isSupportChat) {
+    activeAvatar.innerHTML = '<svg class="ui-icon"><use href="#i-shield"></use></svg>';
+  } else {
+    activeAvatar.textContent = (contact.nickname || contact.number).slice(0, 2).toUpperCase();
+  }
   document.getElementById('active-contact-name').innerHTML = `${escapeHtml(displayName)} ${supportBadge} ${founderBadge}`;
 
+  activeRoomId = contactMetaCache[contact.number] ? contactMetaCache[contact.number].room_id : null;
+  syncRetentionSelector(contactMetaCache[contact.number] || null);
   showSavePromptBar(contact.number);
   loadAndRenderChatHistory(contact.number);
 }
@@ -3825,37 +4335,6 @@ async function handleSendGroupMessage(text) {
   appendMessageUI(msgObj, true);
   saveGroupChatMessage(activeGroup.id, msgObj);
   playSoundFeedback('send');
-}
-
-// --- UNREAD TEMPORARY MESSAGES ---
-
-async function fetchAndProcessUnreadMessages() {
-  const myNumbers = getMyAllNumbers();
-  for (const num of myNumbers) {
-    try {
-      const res = await fetch(`/api/messages?recipient_number=${num}`);
-      if (res.ok) {
-        const msgs = await res.json();
-        if (Array.isArray(msgs) && msgs.length > 0) {
-          for (const record of msgs) {
-            await handleIncomingMessage(record);
-          }
-          await fetch(`/api/messages?recipient_number=${num}`, { method: 'DELETE' });
-        }
-      }
-    } catch (e) {
-      console.error("Fetch unread messages error:", e);
-    }
-  }
-}
-
-async function cleanupTemporaryUnreadMessages() {
-  const myNumbers = getMyAllNumbers();
-  for (const num of myNumbers) {
-    try {
-      await fetch(`/api/messages?recipient_number=${num}`, { method: 'DELETE' });
-    } catch (e) {}
-  }
 }
 
 // --- ACCOUNT SETTINGS, DEACTIVATION, DELETE & BACKUP ---
@@ -3956,6 +4435,8 @@ async function handleDeactivateAccount() {
       if (!res.ok) throw new Error(data.error || 'Deaktivierung fehlgeschlagen.');
 
       showToast('Konto eingefroren.');
+      localStorage.removeItem(SAVED_LOGIN_KEY);
+      localStorage.removeItem(PASSKEY_KEY_PREFIX + currentUser.id);
       clearSessionData();
       location.reload();
     } catch (err) {
@@ -3983,6 +4464,8 @@ async function handleDeleteAccount() {
       if (!res.ok) throw new Error(data.error || 'Löschen fehlgeschlagen.');
 
       showToast('Konto unwiderruflich gelöscht.');
+      localStorage.removeItem(SAVED_LOGIN_KEY);
+      localStorage.removeItem(PASSKEY_KEY_PREFIX + currentUser.id);
       clearSessionData();
       location.reload();
     } catch (err) {
@@ -4140,6 +4623,11 @@ async function handleSendMessage(e) {
   const text = input.value.trim();
   if ((!text && !selectedFile) || (!activeContact && !activeGroup)) return;
 
+  if (activeContact && (activeContact.number === '11111111' || activeContact.number === '00000000' || activeContact.isSupport)) {
+    openSupportTicketModal();
+    return;
+  }
+
   if (activeGroup) {
     await handleSendGroupMessage(text);
     input.value = '';
@@ -4152,129 +4640,11 @@ async function handleSendMessage(e) {
   try {
     const senderNumber = (document.getElementById('send-as-select') && document.getElementById('send-as-select').value) || (currentUser ? currentUser.main_number : '00000000');
     const recipientNumber = activeContact.number;
-    const isSupportRecipient = recipientNumber === '11111111' || recipientNumber === '00000000' || (activeContact && activeContact.isSupport);
     let payloadText = text;
 
-    if (isSupportRecipient) {
-      // Direct Support Route handling with Optimistic Rendering & Error Handling
-      const msgObj = {
-        id: generate8DigitId(),
-        sender_number: senderNumber,
-        recipient_number: recipientNumber,
-        text: payloadText,
-        type: 'own',
-        timestamp: Date.now(),
-        status: 'sent'
-      };
-
-      // Optimistic Rendering: Display message in UI immediately
-      appendMessageUI(msgObj, true);
-      saveChatMessage(recipientNumber, msgObj);
-      input.value = '';
-      clearSelectedFile();
-      playSoundFeedback('send');
-
-      let ticketSuccess = false;
-
-      try {
-        const res = await fetch('/api/support-route', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {})
-          },
-          body: JSON.stringify({
-            sender_number: senderNumber,
-            message: payloadText,
-            encrypted_payload: payloadText,
-            user_id: currentUser ? currentUser.id : null
-          })
-        });
-
-        const contentType = res.headers.get('content-type') || '';
-        const resText = await res.text().catch(() => '');
-        let resData = {};
-        if (resText && contentType.includes('application/json')) {
-          try { resData = JSON.parse(resText); } catch (e) {}
-        } else if (resText && resText.startsWith('{')) {
-          try { resData = JSON.parse(resText); } catch (e) {}
-        }
-
-        if (res.ok && !resData.error) {
-          ticketSuccess = true;
-          showToast('🎫 Support-Ticket gesendet!');
-        } else {
-          console.warn("Support route API returned error, attempting direct client fallback:", resData.error || `HTTP ${res.status}`);
-        }
-      } catch (err) {
-        console.warn("Support route fetch failed, attempting direct client fallback:", err);
-      }
-
-      // Client Direct Fallback: Write directly to support_tickets and messages if API route failed or was unreachable
-      if (!ticketSuccess) {
-        try {
-          if (supabaseClient) {
-            await supabaseClient.from('messages').insert({
-              sender_number: senderNumber,
-              recipient_number: '11111111',
-              encrypted_payload: payloadText
-            });
-
-            await supabaseClient.from('support_tickets').insert({
-              user_number: senderNumber,
-              ticket_status: 'open',
-              status: 'open',
-              message: payloadText,
-              user_id: currentUser ? currentUser.id : null,
-              updated_at: new Date().toISOString()
-            });
-
-            ticketSuccess = true;
-            showToast('🎫 Support-Ticket via Direkt-Verbindung gesendet!');
-          } else if (supabaseUrl) {
-            const cleanBase = supabaseUrl.replace(/\/+$/, '');
-            const serviceKey = supabaseAnonKey;
-            const authHeaders = {
-              'apikey': serviceKey,
-              'Authorization': `Bearer ${accessToken || serviceKey}`,
-              'Content-Type': 'application/json',
-              'Prefer': 'return=representation'
-            };
-
-            await fetch(`${cleanBase}/rest/v1/messages`, {
-              method: 'POST',
-              headers: authHeaders,
-              body: JSON.stringify({
-                sender_number: senderNumber,
-                recipient_number: '11111111',
-                encrypted_payload: payloadText
-              })
-            });
-
-            await fetch(`${cleanBase}/rest/v1/support_tickets`, {
-              method: 'POST',
-              headers: authHeaders,
-              body: JSON.stringify({
-                user_number: senderNumber,
-                ticket_status: 'open',
-                status: 'open',
-                message: payloadText,
-                user_id: currentUser ? currentUser.id : null,
-                updated_at: new Date().toISOString()
-              })
-            });
-
-            ticketSuccess = true;
-            showToast('🎫 Support-Ticket via Direkt-Verbindung gesendet!');
-          }
-        } catch (fallbackErr) {
-          console.error("Direct fallback failed:", fallbackErr);
-        }
-      }
-
-      if (!ticketSuccess) {
-        showToast("Fehler beim Erstellen des Support-Tickets: Server-Verbindung fehlgeschlagen", true);
-      }
+    // Support läuft ausschließlich über /api/support/tickets (kein Klartext-Chat).
+    if (activeContact.isSupport || recipientNumber === '11111111' || recipientNumber === '00000000') {
+      openSupportTicketModal();
       return;
     }
 
@@ -4343,32 +4713,11 @@ async function handleSendMessage(e) {
       throw new Error(concreteError);
     }
 
-    let expiresAt = null;
-    if (activeSelfDestructTimer === '10s') expiresAt = Date.now() + 10 * 1000;
-    else if (activeSelfDestructTimer === '1m') expiresAt = Date.now() + 60 * 1000;
-    else if (activeSelfDestructTimer === '1h') expiresAt = Date.now() + 3600 * 1000;
-    else if (activeSelfDestructTimer === '24h') expiresAt = Date.now() + 24 * 3600 * 1000;
-
-    const msgObj = {
-      id: generate8DigitId(),
-      sender_number: senderNumber,
-      recipient_number: recipientNumber,
-      text: payloadText,
-      type: 'own',
-      timestamp: Date.now(),
-      expiresAt: expiresAt,
-      status: 'sent'
-    };
-
-    appendMessageUI(msgObj, true);
-    saveChatMessage(recipientNumber, msgObj);
+    const savedMsg = await res.json();
+    registerOwnSavedMessage(savedMsg, payloadText, recipientNumber, senderNumber);
     input.value = '';
     clearSelectedFile();
     playSoundFeedback('send');
-
-    if (expiresAt) {
-      scheduleSelfDestruct(msgObj.id, recipientNumber, expiresAt - Date.now());
-    }
   } catch (err) {
     showToast(err.message, true);
   } finally {
@@ -4378,28 +4727,539 @@ async function handleSendMessage(e) {
 }
 
 function handleTypingInput() {
-  if (!activeContact || !supabaseClient || !realtimeChannel) return;
-  if (typingTimeout) clearTimeout(typingTimeout);
+  if (!activeContact || activeContact.isSupport) return;
+  if (!realtimeSocket || realtimeSocket.readyState !== WebSocket.OPEN) return;
+  const now = Date.now();
+  if (now - lastTypingSentAt < 2000) return;
+  lastTypingSentAt = now;
+  try {
+    realtimeSocket.send(JSON.stringify({ type: 'typing', recipient_number: activeContact.number }));
+  } catch (e) {}
+}
 
-  realtimeChannel.send({
-    type: 'broadcast',
-    event: 'typing',
-    payload: { sender: currentUser.main_number, recipient: activeContact.number }
-  });
+function removeMessageBubble(msgId) {
+  if (!msgId) return;
+  const bubble = document.getElementById(`msg-${msgId}`);
+  if (bubble && bubble.parentNode) bubble.parentNode.removeChild(bubble);
+}
 
-  typingTimeout = setTimeout(() => {}, 2000);
+function removeLocalChatMessage(contactNumber, msgId) {
+  if (!contactNumber || !msgId) return;
+  const history = getChatHistory(contactNumber);
+  const updated = history.filter(m => m.id !== msgId);
+  sessionStorage.setItem(SESSION_CHAT_PREFIX + contactNumber, JSON.stringify(updated));
 }
 
 function scheduleSelfDestruct(msgId, contactNumber, delayMs) {
+  if (!delayMs || delayMs <= 0) return;
   setTimeout(() => {
-    const bubble = document.getElementById(`msg-${msgId}`);
-    if (bubble && bubble.parentNode) {
-      bubble.parentNode.removeChild(bubble);
+    removeMessageBubble(msgId);
+    removeLocalChatMessage(contactNumber, msgId);
+  }, Math.min(delayMs, 2147483000));
+}
+
+function serverMessageToOwnMsg(saved, payloadText, recipientNumber, senderNumber) {
+  const ts = saved && saved.created_at ? new Date(saved.created_at).getTime() : Date.now();
+  return {
+    id: saved && saved.id ? saved.id : generate8DigitId(),
+    sender_number: senderNumber || (saved && saved.sender_number) || (currentUser ? currentUser.main_number : ''),
+    recipient_number: recipientNumber || (saved && saved.recipient_number) || '',
+    text: payloadText,
+    type: 'own',
+    timestamp: ts,
+    expiresAt: saved && saved.expires_at ? new Date(saved.expires_at).getTime() : null,
+    viewOnce: !!(saved && saved.view_once),
+    status: 'sent'
+  };
+}
+
+function rememberProcessedMessage(id) {
+  if (!id) return;
+  processedMsgIds.add(id);
+  if (processedMsgIds.size > 2000) {
+    const oldest = processedMsgIds.values().next().value;
+    processedMsgIds.delete(oldest);
+  }
+}
+
+function registerOwnSavedMessage(savedMsg, payloadText, contactNumber, senderNumber) {
+  const msgObj = serverMessageToOwnMsg(savedMsg, payloadText, contactNumber, senderNumber);
+  const alreadyRendered = processedMsgIds.has(msgObj.id);
+  rememberProcessedMessage(msgObj.id);
+  if (!alreadyRendered) {
+    saveChatMessage(contactNumber, msgObj);
+    if (activeContact && activeContact.number === contactNumber) {
+      appendMessageUI(msgObj, true);
     }
-    const history = getChatHistory(contactNumber);
-    const updated = history.filter(m => m.id !== msgId);
-    sessionStorage.setItem(SESSION_CHAT_PREFIX + contactNumber, JSON.stringify(updated));
-  }, delayMs);
+  }
+  if (msgObj.expiresAt) scheduleSelfDestruct(msgObj.id, contactNumber, msgObj.expiresAt - Date.now());
+  return msgObj;
+}
+
+function retentionModeToSelectValue(mode, seconds) {
+  if (mode === 'view_once') return 'view_once';
+  if (mode === 'duration') {
+    const secs = Number(seconds);
+    if (secs === 3600) return '1h';
+    if (secs === 86400) return '24h';
+    if (secs === 604800) return '7d';
+    if (secs === 2592000) return '30d';
+  }
+  return 'forever';
+}
+
+function retentionSelectValueToPayload(value) {
+  if (value === 'view_once') return { retention_mode: 'view_once', retention_seconds: null };
+  if (value === '1h') return { retention_mode: 'duration', retention_seconds: 3600 };
+  if (value === '24h') return { retention_mode: 'duration', retention_seconds: 86400 };
+  if (value === '7d') return { retention_mode: 'duration', retention_seconds: 604800 };
+  if (value === '30d') return { retention_mode: 'duration', retention_seconds: 2592000 };
+  return { retention_mode: 'forever', retention_seconds: null };
+}
+
+function syncRetentionSelector(meta) {
+  const sel = document.getElementById('self-destruct-select');
+  if (!sel) return;
+  const mode = meta && meta.retention_mode ? meta.retention_mode : 'forever';
+  const seconds = meta && meta.retention_seconds ? Number(meta.retention_seconds) : null;
+  sel.value = retentionModeToSelectValue(mode, seconds);
+  sel.disabled = !!(activeContact && activeContact.isSupport);
+}
+
+function scheduleViewOnceAck(record, msgObj) {
+  if (!record || !record.view_once || !currentUser) return;
+  if (record.sender_id === currentUser.id) return;
+  if (record.recipient_id && record.recipient_id !== currentUser.id) return;
+  // Medien werden erst beim tatsächlichen Öffnen gelöscht (burnViewOnceMedia), nicht vorher.
+  if (msgObj && typeof msgObj.text === 'string' && msgObj.text.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(msgObj.text);
+      if (parsed.type === 'file' || parsed.type === 'voice') return;
+    } catch (e) {}
+  }
+  if (!record.id || viewOnceAckTimers.has(record.id)) return;
+  const timer = setTimeout(() => {
+    viewOnceAckTimers.delete(record.id);
+    ackViewOnceMessage(record.id);
+  }, 2500);
+  viewOnceAckTimers.set(record.id, timer);
+}
+
+async function ackViewOnceMessage(messageId) {
+  if (!messageId) return;
+  try {
+    await fetch(`/api/messages/${encodeURIComponent(messageId)}/viewed`, {
+      method: 'POST',
+      headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {}
+    });
+  } catch (e) {}
+}
+
+async function recordToMsgObj(record, contact) {
+  const isOwn = !!(currentUser && record.sender_id === currentUser.id);
+  const ts = record.created_at ? new Date(record.created_at).getTime() : Date.now();
+  let text = null;
+  let decryptError = null;
+  try {
+    if (!contact || !contact.sharedKey) throw new Error('Kein Schlüssel für diesen Kontakt.');
+    text = await decryptPayload(record.encrypted_payload, contact.sharedKey);
+  } catch (err) {
+    decryptError = (err && err.message) || 'Entschlüsselung fehlgeschlagen.';
+  }
+  return {
+    id: record.id,
+    sender_number: record.sender_number || (isOwn && currentUser ? currentUser.main_number : (contact ? contact.number : '')),
+    recipient_number: record.recipient_number || (isOwn && contact ? contact.number : ''),
+    text: text,
+    decryptError: decryptError,
+    type: isOwn ? 'own' : 'other',
+    timestamp: ts,
+    expiresAt: record.expires_at ? new Date(record.expires_at).getTime() : null,
+    viewOnce: !!record.view_once,
+    status: isOwn ? 'sent' : undefined
+  };
+}
+
+function updateLoadOlderButton() {
+  const container = document.getElementById('messages-container');
+  if (!container) return;
+  const existing = document.getElementById('load-older-btn');
+  if (existing) existing.remove();
+  if (!historyState.hasMore || !historyState.nextBefore || !historyState.contactNumber) return;
+  const btn = document.createElement('button');
+  btn.id = 'load-older-btn';
+  btn.type = 'button';
+  btn.className = 'load-older-btn';
+  btn.textContent = 'Ältere Nachrichten laden';
+  btn.addEventListener('click', async () => {
+    if (historyState.loading || !historyState.contactNumber) return;
+    btn.disabled = true;
+    btn.textContent = 'Lade ältere Nachrichten...';
+    await loadAndRenderChatHistory(historyState.contactNumber, { append: true });
+  });
+  container.insertBefore(btn, container.firstChild);
+}
+
+function getDeletedContactsKey() {
+  return currentUser ? `aegis_deleted_contacts_${currentUser.id}` : null;
+}
+
+function loadDeletedContactMarkers() {
+  deletedContactNumbers = new Set();
+  const key = getDeletedContactsKey();
+  if (!key) return;
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) || '[]');
+    if (Array.isArray(parsed)) deletedContactNumbers = new Set(parsed.map(String));
+  } catch (e) {}
+}
+
+function saveDeletedContactMarkers() {
+  const key = getDeletedContactsKey();
+  if (!key) return;
+  try { localStorage.setItem(key, JSON.stringify([...deletedContactNumbers])); } catch (e) {}
+}
+
+function markContactDeleted(number) {
+  if (!number) return;
+  deletedContactNumbers.add(String(number));
+  saveDeletedContactMarkers();
+}
+
+function unmarkContactDeleted(number) {
+  if (!number) return;
+  if (deletedContactNumbers.delete(String(number))) saveDeletedContactMarkers();
+}
+
+function applyChatOverview(chats) {
+  chatOverviewCache = chats;
+  for (const chat of chats) {
+    chatMetaCache[chat.room_id] = { room_id: chat.room_id, retention_mode: chat.retention_mode, retention_seconds: chat.retention_seconds };
+  }
+  renderSettingsChatList();
+}
+
+async function loadChatOverview() {
+  if (!currentUser || !accessToken) return;
+  try {
+    const res = await fetch('/api/chats', { headers: { 'Authorization': `Bearer ${accessToken}` } });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!currentUser) return;
+    applyChatOverview(Array.isArray(data.chats) ? data.chats : []);
+    await hydrateContactsFromChats();
+  } catch (e) {
+    console.warn('Chatliste konnte nicht geladen werden.');
+  }
+}
+
+// Chats mit gespeicherten Nachrichten erscheinen auch ohne manuell gespeicherten Kontakt
+// in der Seitenleiste (nur im Speicher, inkl. Schlüssel). Explizit gelöschte Kontakte bleiben ausgenommen.
+async function hydrateContactsFromChats() {
+  if (!currentUser || !accessToken || contactHydrationInFlight) return;
+  const missing = [];
+  for (const chat of chatOverviewCache) {
+    const peerNumber = chat && chat.peer ? chat.peer.main_number : null;
+    if (!peerNumber) continue;
+    if (peerNumber === '11111111' || peerNumber === '00000000') continue;
+    if (deletedContactNumbers.has(String(peerNumber))) continue;
+    if (contacts.some(c => c.number === peerNumber)) continue;
+    if (missing.includes(peerNumber)) continue;
+    missing.push(peerNumber);
+  }
+  if (!missing.length) return;
+  contactHydrationInFlight = true;
+  try {
+    for (const number of missing) {
+      if (!currentUser || !accessToken) break;
+      if (deletedContactNumbers.has(String(number))) continue;
+      try {
+        await addOrResolveContact(number, { silent: true });
+      } catch (e) {
+        console.warn('Chat-Sync: Kontakt konnte nicht aufgelöst werden:', number);
+      }
+    }
+  } finally {
+    contactHydrationInFlight = false;
+  }
+}
+
+// Holt alle noch nicht verarbeiteten Nachrichten einer Konversation seit `since`
+// (oder alle bei einer neuen Konversation) über alle Seiten hinweg.
+// Gibt false zurück, wenn etwas fehlschlägt; der Aufrufer lässt den Baseline-Stand dann unverändert.
+async function fetchNewMessagesForChat(chat, since, gen) {
+  const peerNumber = chat && chat.peer ? chat.peer.main_number : null;
+  if (!peerNumber) return true;
+  const collected = [];
+  let before = null;
+  for (let page = 0; page < 20; page++) {
+    if (gen !== chatSyncGeneration || !currentUser || !accessToken) return false;
+    let url = `/api/conversations/${encodeURIComponent(peerNumber)}/messages?limit=50`;
+    if (before) url += `&before=${encodeURIComponent(before)}`;
+    let res = null;
+    try {
+      res = await fetch(url, { headers: { 'Authorization': `Bearer ${accessToken}` } });
+    } catch (e) {
+      console.warn('Chat-Sync: Verlauf konnte nicht geladen werden.');
+      return false;
+    }
+    if (gen !== chatSyncGeneration || !currentUser || !accessToken) return false;
+    if (!res.ok) {
+      console.warn('Chat-Sync: Verlauf antwortete mit Status', res.status);
+      return false;
+    }
+    let data = null;
+    try { data = await res.json(); } catch (e) { return false; }
+    const records = Array.isArray(data.messages) ? data.messages : [];
+    let reachedSince = false;
+    for (let i = records.length - 1; i >= 0; i--) {
+      const record = records[i];
+      if (!record || !record.id) continue;
+      if (since && record.created_at && record.created_at <= since) { reachedSince = true; break; }
+      collected.push(record);
+    }
+    if (since && (reachedSince || !data.has_more || !data.next_before)) break;
+    if (!since && (!data.has_more || !data.next_before)) break;
+    before = data.next_before;
+  }
+  collected.reverse();
+  for (const record of collected) {
+    if (processedMsgIds.has(record.id)) continue;
+    if (gen !== chatSyncGeneration || !currentUser) return false;
+    try {
+      await handleIncomingMessage(record);
+    } catch (e) {
+      processedMsgIds.delete(record.id);
+      console.warn('Chat-Sync: Nachricht konnte nicht verarbeitet werden.');
+      return false;
+    }
+  }
+  return true;
+}
+
+async function syncChatsAndMessages() {
+  if (!currentUser || !accessToken || chatSyncInFlight) return;
+  chatSyncInFlight = true;
+  const gen = chatSyncGeneration;
+  try {
+    const res = await fetch('/api/chats', { headers: { 'Authorization': `Bearer ${accessToken}` } });
+    if (!res.ok || gen !== chatSyncGeneration) return;
+    const data = await res.json();
+    if (gen !== chatSyncGeneration || !currentUser || !accessToken) return;
+    const chats = Array.isArray(data.chats) ? data.chats : [];
+    const firstSync = !chatSyncReady;
+    const pending = [];
+    if (firstSync) {
+      for (const chat of chats) {
+        if (chat.last_message_at) chatSyncBaseline[chat.room_id] = { lastAt: chat.last_message_at, count: Number(chat.message_count) || 0 };
+      }
+      chatSyncReady = true;
+    } else {
+      for (const chat of chats) {
+        const lastAt = chat.last_message_at || null;
+        const count = Number(chat.message_count) || 0;
+        const prev = chatSyncBaseline[chat.room_id];
+        const prevAt = prev ? prev.lastAt : null;
+        const changed = !!lastAt && (!prev || lastAt > prevAt || (lastAt === prevAt && count > (prev.count || 0)));
+        if (changed) pending.push({ chat, since: prev ? prevAt : null, nextBaseline: { lastAt, count } });
+      }
+    }
+    applyChatOverview(chats);
+    await hydrateContactsFromChats();
+    if (gen !== chatSyncGeneration || !currentUser) return;
+    // Baseline erst nach erfolgreicher Verarbeitung fortschreiben, sonst versucht es der nächste Sync erneut.
+    for (const entry of pending) {
+      const ok = await fetchNewMessagesForChat(entry.chat, entry.since, gen);
+      if (ok && gen === chatSyncGeneration) {
+        chatSyncBaseline[entry.chat.room_id] = entry.nextBaseline;
+      }
+    }
+  } catch (e) {
+    console.warn('Chat-Sync: Abgleich mit D1 fehlgeschlagen.');
+  } finally {
+    if (gen === chatSyncGeneration) chatSyncInFlight = false;
+  }
+}
+
+// Echtzeit läuft über WebSocket; zusätzlich gleicht dieser Loop regelmäßig mit D1 ab,
+// damit Nachrichten auch bei blockiertem WebSocket oder nach Verbindungslücken ankommen.
+function startChatSyncLoop() {
+  if (chatSyncTimer) {
+    clearInterval(chatSyncTimer);
+    chatSyncTimer = null;
+  }
+  if (!chatSyncVisibilityBound) {
+    chatSyncVisibilityBound = true;
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && currentUser && accessToken) syncChatsAndMessages();
+    });
+  }
+  let tick = 0;
+  syncChatsAndMessages();
+  chatSyncTimer = setInterval(() => {
+    if (!currentUser || !accessToken) return;
+    tick = (tick + 1) % 3;
+    const wsOpen = !!(realtimeSocket && realtimeSocket.readyState === WebSocket.OPEN);
+    if (!wsOpen || tick === 0) syncChatsAndMessages();
+  }, 5000);
+}
+
+function retentionOptionsHtml(mode, seconds) {
+  const selected = retentionModeToSelectValue(mode, seconds);
+  return [
+    ['forever', 'Dauerhaft speichern'],
+    ['view_once', 'Nach Ansehen löschen'],
+    ['1h', '1 Stunde'],
+    ['24h', '24 Stunden'],
+    ['7d', '7 Tage'],
+    ['30d', '30 Tage']
+  ].map(([val, label]) => `<option value="${val}" ${val === selected ? 'selected' : ''}>${label}</option>`).join('');
+}
+
+function renderSettingsChatList() {
+  const list = document.getElementById('settings-chat-list');
+  if (!list) return;
+  const signature = JSON.stringify(chatOverviewCache.map(c => [c.room_id, c.last_message_at, c.message_count, c.retention_mode, c.retention_seconds]));
+  // Nur neu aufbauen, wenn sich wirklich etwas geändert hat (offene Selects nicht zurücksetzen).
+  if (signature === lastChatListSignature) return;
+  lastChatListSignature = signature;
+  list.innerHTML = '';
+  if (chatOverviewCache.length === 0) {
+    list.innerHTML = '<p class="settings-desc" style="padding: 10px 0;">Keine Chats mit gespeicherten Nachrichten vorhanden.</p>';
+    return;
+  }
+  chatOverviewCache.forEach(chat => {
+    const row = document.createElement('div');
+    row.className = 'chat-settings-row';
+    const peer = chat.peer || {};
+    const title = peer.display_name || peer.username || peer.main_number || 'Chat';
+    const subtitle = (peer.main_number ? `ID: ${peer.main_number} · ` : '') + `${chat.message_count || 0} Nachrichten`;
+    row.innerHTML = `
+      <div class="chat-settings-info">
+        <span class="chat-settings-name">${escapeHtml(title)}</span>
+        <span class="chat-settings-meta">${escapeHtml(subtitle)}</span>
+      </div>
+      <div class="chat-settings-actions">
+        <select class="sender-dropdown chat-retention-select" title="Aufbewahrung">
+          ${retentionOptionsHtml(chat.retention_mode, chat.retention_seconds)}
+        </select>
+        <button type="button" class="btn secondary-btn style-danger chat-delete-btn" title="Chat löschen">Löschen</button>
+      </div>
+    `;
+    row.querySelector('.chat-retention-select').addEventListener('change', async (e) => {
+      const ok = await requestChatRetentionUpdate(chat.room_id, e.target.value);
+      if (!ok) e.target.value = retentionModeToSelectValue(chat.retention_mode, chat.retention_seconds);
+    });
+    row.querySelector('.chat-delete-btn').addEventListener('click', () => handleDeleteChat(chat));
+    list.appendChild(row);
+  });
+}
+
+async function requestChatRetentionUpdate(roomId, selectValue) {
+  if (!roomId || !accessToken) return false;
+  const payload = retentionSelectValueToPayload(selectValue);
+  try {
+    const res = await fetch(`/api/chats/${encodeURIComponent(roomId)}/retention`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${accessToken}` },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Aufbewahrung konnte nicht gespeichert werden.');
+    chatMetaCache[roomId] = { room_id: roomId, retention_mode: data.retention_mode, retention_seconds: data.retention_seconds };
+    if (activeRoomId === roomId) {
+      syncRetentionSelector(chatMetaCache[roomId]);
+      if (activeContact) contactMetaCache[activeContact.number] = chatMetaCache[roomId];
+    }
+    if (Array.isArray(data.purged_ids) && data.purged_ids.length) {
+      data.purged_ids.forEach(id => {
+        removeMessageBubble(id);
+        if (activeContact) removeLocalChatMessage(activeContact.number, id);
+      });
+    }
+    showToast('Aufbewahrung für diesen Chat gespeichert.');
+    loadChatOverview();
+    return true;
+  } catch (err) {
+    showToast(err.message, true);
+    return false;
+  }
+}
+
+async function handleChatRetentionSelectChange(e) {
+  if (!activeContact || activeContact.isSupport) return;
+  if (!activeRoomId) {
+    await loadAndRenderChatHistory(activeContact.number, { silent: true });
+  }
+  if (!activeRoomId) {
+    showToast('Chat wird geladen – bitte erneut versuchen.', true);
+    return;
+  }
+  const ok = await requestChatRetentionUpdate(activeRoomId, e.target.value);
+  if (ok) contactMetaCache[activeContact.number] = chatMetaCache[activeRoomId];
+}
+
+async function handleDeleteChat(chat) {
+  if (!chat || !chat.room_id) return;
+  const peer = chat.peer || {};
+  const name = peer.display_name || peer.username || peer.main_number || 'diesen Chat';
+  if (!confirm(`Möchtest du den Chat mit ${name} wirklich löschen? Die Nachrichten werden für dich entfernt.`)) return;
+  try {
+    const res = await fetch(`/api/chats/${encodeURIComponent(chat.room_id)}`, {
+      method: 'DELETE',
+      headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {}
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Chat konnte nicht gelöscht werden.');
+    }
+    delete chatMetaCache[chat.room_id];
+    Object.keys(contactMetaCache).forEach(num => {
+      if (contactMetaCache[num] && contactMetaCache[num].room_id === chat.room_id) {
+        delete contactMetaCache[num];
+        sessionStorage.removeItem(SESSION_CHAT_PREFIX + num);
+      }
+    });
+    if (activeRoomId === chat.room_id) {
+      const container = document.getElementById('messages-container');
+      if (container) container.innerHTML = '';
+      activeRoomId = null;
+      historyState.hasMore = false;
+      historyState.nextBefore = null;
+      if (activeContact) syncRetentionSelector(null);
+    }
+    showToast('Chat gelöscht.');
+    loadChatOverview();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+async function handleDeleteAllChats() {
+  if (!confirm('Möchtest du wirklich ALLE Chats löschen? Deine Nachrichtenverläufe werden für dich entfernt.')) return;
+  try {
+    const res = await fetch('/api/chats', {
+      method: 'DELETE',
+      headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {}
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Chats konnten nicht gelöscht werden.');
+    }
+    chatMetaCache = {};
+    contactMetaCache = {};
+    activeRoomId = null;
+    historyState.hasMore = false;
+    historyState.nextBefore = null;
+    contacts.forEach(c => sessionStorage.removeItem(SESSION_CHAT_PREFIX + c.number));
+    const container = document.getElementById('messages-container');
+    if (container) container.innerHTML = '';
+    syncRetentionSelector(null);
+    showToast('Alle Chats gelöscht.');
+    loadChatOverview();
+  } catch (err) {
+    showToast(err.message, true);
+  }
 }
 
 function getChatHistory(contactNumber) {
@@ -4418,29 +5278,90 @@ function saveChatMessage(contactNumber, msgObj) {
   sessionStorage.setItem(SESSION_CHAT_PREFIX + contactNumber, JSON.stringify(history));
 }
 
-function loadAndRenderChatHistory(contactNumber) {
+async function loadAndRenderChatHistory(contactNumber, options = {}) {
   const container = document.getElementById('messages-container');
-  container.innerHTML = '';
-  const history = getChatHistory(contactNumber);
-  const now = Date.now();
+  if (!container) return;
+  const contact = contacts.find(c => c.number === contactNumber) || (activeContact && activeContact.number === contactNumber ? activeContact : null);
 
-  history.forEach(msg => {
-    if (msg.expiresAt && msg.expiresAt <= now) return;
-    appendMessageUI(msg, false);
+  if (!options.append) {
+    container.innerHTML = '';
+    historyState = { contactNumber: contactNumber, hasMore: false, nextBefore: null, loading: false, loaded: false };
+    activeRoomId = null;
+    if (contact && !contact.isSupport) syncRetentionSelector(contactMetaCache[contactNumber] || null);
+  } else {
+    historyState.contactNumber = contactNumber;
+  }
+  if (historyState.loading) return;
+  historyState.loading = true;
 
-    if (msg.expiresAt) {
-      scheduleSelfDestruct(msg.id, contactNumber, msg.expiresAt - now);
+  try {
+    let url = `/api/conversations/${encodeURIComponent(contactNumber)}/messages?limit=30`;
+    if (options.append && historyState.nextBefore) url += `&before=${encodeURIComponent(historyState.nextBefore)}`;
+    const res = await fetch(url, { headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {} });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Chatverlauf konnte nicht geladen werden.');
     }
-  });
-  container.scrollTop = container.scrollHeight;
+    const data = await res.json();
+    if (!options.append && activeContact && activeContact.number !== contactNumber) return;
+
+    activeRoomId = data.room_id;
+    chatMetaCache[data.room_id] = { room_id: data.room_id, retention_mode: data.retention_mode, retention_seconds: data.retention_seconds };
+    contactMetaCache[contactNumber] = { room_id: data.room_id, retention_mode: data.retention_mode, retention_seconds: data.retention_seconds };
+    if (!options.append && contact && !contact.isSupport) syncRetentionSelector(contactMetaCache[contactNumber]);
+
+    const records = Array.isArray(data.messages) ? data.messages : [];
+    const rendered = [];
+    for (const record of records) {
+      if (record && record.id) rememberProcessedMessage(record.id);
+      const msgObj = await recordToMsgObj(record, contact);
+      if (!msgObj.decryptError && typeof msgObj.text === 'string' && msgObj.text.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(msgObj.text);
+          if (parsed && (parsed.type === 'group_chat' || parsed.type === 'call-signal' || parsed.type === 'dummy_traffic')) continue;
+        } catch (e) {}
+      }
+      rendered.push({ record, msgObj });
+    }
+
+    if (options.append) {
+      const prevHeight = container.scrollHeight;
+      for (let i = rendered.length - 1; i >= 0; i--) {
+        const { msgObj } = rendered[i];
+        if (document.getElementById(`msg-${msgObj.id}`)) continue;
+        appendMessageUI(msgObj, false, { prepend: true });
+        if (msgObj.expiresAt) scheduleSelfDestruct(msgObj.id, contactNumber, msgObj.expiresAt - Date.now());
+      }
+      container.scrollTop = container.scrollHeight - prevHeight + container.scrollTop;
+    } else {
+      for (const { record, msgObj } of rendered) {
+        if (document.getElementById(`msg-${msgObj.id}`)) continue;
+        appendMessageUI(msgObj, false);
+        scheduleViewOnceAck(record, msgObj);
+        if (msgObj.expiresAt) scheduleSelfDestruct(msgObj.id, contactNumber, msgObj.expiresAt - Date.now());
+      }
+      container.scrollTop = container.scrollHeight;
+    }
+
+    historyState.hasMore = !!data.has_more;
+    historyState.nextBefore = data.next_before || null;
+    historyState.loaded = true;
+    updateLoadOlderButton();
+  } catch (err) {
+    console.error('Load chat history error:', err);
+    if (!options.silent) showToast(err.message || 'Chatverlauf konnte nicht geladen werden.', true);
+  } finally {
+    historyState.loading = false;
+  }
 }
 
-function appendMessageUI(msgObj, isNew = false) {
+function appendMessageUI(msgObj, isNew = false, options = {}) {
   const container = document.getElementById('messages-container');
+  if (!container) return;
   const time = new Date(msgObj.timestamp || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const div = document.createElement('div');
   div.id = `msg-${msgObj.id || Date.now()}`;
-  div.className = `msg-bubble ${msgObj.type}`;
+  div.className = `msg-bubble ${msgObj.type}${msgObj.decryptError ? ' msg-decrypt-error-bubble' : ''}`;
 
   if (isNew) {
     div.classList.add(msgObj.type === 'own' ? 'encrypting-pulse' : 'decrypting-pulse');
@@ -4457,10 +5378,11 @@ function appendMessageUI(msgObj, isNew = false) {
     founderBadge = getFounderBadgeHtml(msgObj.sender_username);
   }
 
-  const senderMeta = msgObj.type === 'own' ? `An: ${msgObj.recipient_number}` : `Von: ${msgObj.sender_number}`;
+  const senderMeta = escapeHtml(msgObj.type === 'own' ? `An: ${msgObj.recipient_number}` : `Von: ${msgObj.sender_number}`);
   const isSupportMsg = msgObj.recipient_number === '11111111' || msgObj.sender_number === '11111111';
-  const tickIcon = msgObj.type === 'own' ? (isSupportMsg ? '<span class="msg-tick" title="Ticket gesendet">🎫 Ticket gesendet</span>' : '<span class="msg-tick" title="Verschlüsselt gesendet">✓✓</span>') : '';
-  const timerBadge = msgObj.expiresAt ? '<span style="font-size: 10px; margin-right: 4px;" title="Selbstzerstörung aktiv">⏱️</span>' : '';
+  const tickIcon = msgObj.type === 'own' ? (isSupportMsg ? '<span class="msg-tick" title="Ticket gesendet">Ticket gesendet</span>' : '<span class="msg-tick" title="Verschlüsselt gesendet">✓✓</span>') : '';
+  const timerBadge = msgObj.expiresAt ? '<span style="font-size: 10px; margin-right: 4px;" title="Nachrichten laufen automatisch ab"><svg class="ui-icon" style="width:12px;height:12px;"><use href="#i-clock"></use></svg></span>' : '';
+  const viewOnceBadge = msgObj.viewOnce ? '<span class="msg-view-once-badge" title="Nach Ansehen löschen">1×</span>' : '';
 
   let messageContentHtml = '';
   let isFileMessage = false;
@@ -4486,7 +5408,9 @@ function appendMessageUI(msgObj, isNew = false) {
     }
   } catch (e) {}
 
-  if ((isFileMessage && fileMeta && fileMeta.view_once) || (isVoiceMessage && voiceMeta && voiceMeta.view_once)) {
+  if (msgObj.decryptError) {
+    messageContentHtml = `<div class="msg-decrypt-error"><svg class="ui-icon" style="width:14px;height:14px;vertical-align:middle;"><use href="#i-lock"></use></svg> Nachricht konnte nicht entschlüsselt werden. <span style="opacity:0.75;">${escapeHtml(msgObj.decryptError)}</span></div>`;
+  } else if ((isFileMessage && fileMeta && (fileMeta.view_once || msgObj.viewOnce)) || (isVoiceMessage && voiceMeta && (voiceMeta.view_once || msgObj.viewOnce))) {
     const meta = fileMeta || voiceMeta;
     const viewOnceCardId = `vo-${msgObj.id || Math.random().toString(36).substr(2, 9)}`;
 
@@ -4525,7 +5449,7 @@ function appendMessageUI(msgObj, isNew = false) {
               if (closeLightboxBtn) closeLightboxBtn.addEventListener('click', onLightboxClose, { once: true });
             } else {
               const audio = new Audio(objectUrl);
-              showToast("🔊 Spiele Einmal-Audio ab...");
+              showToast("Spiele Einmal-Audio ab...");
               audio.play();
               audio.onended = () => {
                 URL.revokeObjectURL(objectUrl);
@@ -4686,7 +5610,9 @@ function appendMessageUI(msgObj, isNew = false) {
     }
   } else if (isCallEvent && callEventMeta) {
     const isVideo = callEventMeta.call_type === 'video' || callEventMeta.type === 'video';
-    const icon = isVideo ? '📹' : '📞';
+    const icon = isVideo
+      ? '<svg class="ui-icon"><use href="#i-video"></use></svg>'
+      : '<svg class="ui-icon"><use href="#i-phone"></use></svg>';
     const callTypeName = isVideo ? 'Videoanruf' : 'Sprachanruf';
 
     let statusText = '';
@@ -4732,13 +5658,18 @@ function appendMessageUI(msgObj, isNew = false) {
     <div style="font-size: 11px; opacity: 0.8; font-family: var(--font-mono); margin-bottom: 2px;">${senderMeta} ${founderBadge}</div>
     ${messageContentHtml}
     <div class="msg-meta">
+      ${viewOnceBadge}
       ${timerBadge}
       <span>${time}</span>
       ${tickIcon}
     </div>
   `;
-  container.appendChild(div);
-  container.scrollTop = container.scrollHeight;
+  if (options.prepend) {
+    container.insertBefore(div, container.firstChild);
+  } else {
+    container.appendChild(div);
+    container.scrollTop = container.scrollHeight;
+  }
 }
 
 // --- REALTIME MESSAGING WEBSOCKET STREAM ---
@@ -4751,244 +5682,281 @@ function getMyAllNumbers() {
 }
 
 async function handleIncomingMessage(record) {
-  if (!record || !record.recipient_number) return;
-  if (record.id && processedMsgIds.has(record.id)) return;
-  if (record.id) processedMsgIds.add(record.id);
+  if (!record || !record.id || !currentUser) return;
+  if (processedMsgIds.has(record.id)) return;
+  rememberProcessedMessage(record.id);
+
+  const isOwn = record.sender_id === currentUser.id;
+  const peerNumber = isOwn ? record.recipient_number : record.sender_number;
+  if (!peerNumber) return;
+
+  let contact = contacts.find(c => c.number === peerNumber);
+  if (!contact) {
+    try {
+      contact = await addOrResolveContact(peerNumber, { allowSupport: true, silent: true });
+    } catch (e) {
+      contact = null;
+    }
+  }
+  // Eine neue eingehende Nachricht holt einen zuvor ausgeblendeten Chat wieder in die Seitenleiste.
+  if (!isOwn && contact) unmarkContactDeleted(peerNumber);
+
+  let decryptedText = null;
+  let decryptError = null;
+  try {
+    if (!contact || !contact.sharedKey) throw new Error('Kein Schlüssel für diesen Kontakt.');
+    decryptedText = await decryptPayload(record.encrypted_payload, contact.sharedKey);
+  } catch (err) {
+    decryptError = (err && err.message) || 'Entschlüsselung fehlgeschlagen.';
+  }
+
+  if (!decryptError && decryptedText && decryptedText.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(decryptedText);
+      if (parsed && parsed.type === 'call-signal') {
+        if (isOwn) return;
+        await handleIncomingCallSignal(parsed);
+        // Call-Signale sind flüchtig und werden nach der Verarbeitung aus D1 entfernt.
+        fetch(`/api/messages?id=${encodeURIComponent(record.id)}`, { method: 'DELETE', headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {} }).catch(() => {});
+        return;
+      }
+      if (parsed && parsed.type === 'group_chat' && parsed.groupId) {
+        if (isOwn) return;
+        const groupMsgObj = {
+          id: record.id,
+          sender_number: record.sender_number,
+          recipient_number: parsed.groupId,
+          text: parsed.text,
+          type: 'other',
+          timestamp: record.created_at ? new Date(record.created_at).getTime() : Date.now()
+        };
+        saveGroupChatMessage(parsed.groupId, groupMsgObj);
+        playSoundFeedback('receive');
+        if (activeGroup && activeGroup.id === parsed.groupId) {
+          appendMessageUI(groupMsgObj, true);
+        } else {
+          showToast(`Neue E2EE Gruppennachricht in ${parsed.groupName || 'Gruppe'}!`);
+        }
+        return;
+      }
+      if (parsed && parsed.type === 'dummy_traffic') return;
+    } catch (e) {}
+  }
+
+  const msgObj = {
+    id: record.id,
+    sender_number: record.sender_number || (isOwn ? currentUser.main_number : peerNumber),
+    recipient_number: record.recipient_number || (isOwn ? peerNumber : currentUser.main_number),
+    text: decryptedText,
+    decryptError: decryptError,
+    type: isOwn ? 'own' : 'other',
+    timestamp: record.created_at ? new Date(record.created_at).getTime() : Date.now(),
+    expiresAt: record.expires_at ? new Date(record.expires_at).getTime() : null,
+    viewOnce: !!record.view_once,
+    status: isOwn ? 'sent' : undefined
+  };
+
+  saveChatMessage(peerNumber, msgObj);
+  if (!isOwn) playSoundFeedback('receive');
 
   const myNumbers = getMyAllNumbers();
+  const isForMe = isOwn || (record.recipient_id ? record.recipient_id === currentUser.id : myNumbers.includes(record.recipient_number));
+  if (!isForMe) return;
 
-  if (myNumbers.includes(record.recipient_number)) {
-    const senderNumber = record.sender_number;
-    let contact = contacts.find(c => c.number === senderNumber);
-
-    if (!contact) {
-      contact = await addOrResolveContact(senderNumber);
-    }
-
-    const decryptedText = await decryptPayload(record.encrypted_payload, contact.sharedKey);
-
-    try {
-      if (decryptedText && decryptedText.startsWith('{')) {
-        const parsed = JSON.parse(decryptedText);
-        if (parsed && parsed.type === 'call-signal') {
-          await handleIncomingCallSignal(parsed);
-          if (record.id) {
-            fetch(`/api/messages?id=${record.id}`, { method: 'DELETE' }).catch(() => {});
-          }
-          return;
-        } else if (parsed && parsed.type === 'group_chat' && parsed.groupId) {
-          const groupMsgObj = {
-            id: record.id || generate8DigitId(),
-            sender_number: senderNumber,
-            recipient_number: parsed.groupId,
-            text: parsed.text,
-            type: 'other',
-            timestamp: record.created_at ? new Date(record.created_at).getTime() : Date.now()
-          };
-
-          saveGroupChatMessage(parsed.groupId, groupMsgObj);
-          playSoundFeedback('receive');
-
-          if (activeGroup && activeGroup.id === parsed.groupId) {
-            appendMessageUI(groupMsgObj, true);
-          } else {
-            showToast(`Neue E2EE Gruppennachricht in ${parsed.groupName || 'Gruppe'}!`);
-          }
-
-          if (record.id) {
-            fetch(`/api/messages?id=${record.id}`, { method: 'DELETE' }).catch(() => {});
-          }
-          return;
-        }
-      }
-    } catch (e) {}
-
-    const msgObj = {
-      id: record.id || generate8DigitId(),
-      sender_number: senderNumber,
-      recipient_number: record.recipient_number,
-      text: decryptedText,
-      type: 'other',
-      timestamp: record.created_at ? new Date(record.created_at).getTime() : Date.now()
-    };
-
-    saveChatMessage(senderNumber, msgObj);
-    playSoundFeedback('receive');
-
-    if (activeContact && activeContact.number === senderNumber) {
+  if (activeContact && activeContact.number === peerNumber) {
+    if (!document.getElementById(`msg-${msgObj.id}`)) {
       appendMessageUI(msgObj, true);
-    } else {
-      showToast(`Neue E2EE Nachricht von ${contact.nickname || senderNumber}!`);
+      if (!isOwn) scheduleViewOnceAck(record, msgObj);
     }
+  } else if (!isOwn) {
+    showToast(`Neue E2EE Nachricht von ${contact ? (contact.nickname || peerNumber) : peerNumber}!`);
+  }
+  if (msgObj.expiresAt) scheduleSelfDestruct(msgObj.id, peerNumber, msgObj.expiresAt - Date.now());
+}
 
-    if (record.id) {
-      fetch(`/api/messages?id=${record.id}`, { method: 'DELETE' }).catch(() => {});
-    }
+function setRealtimeDot(online, title) {
+  const dot = document.getElementById('realtime-status-dot');
+  if (!dot) return;
+  dot.className = `dot ${online ? 'online' : 'offline'}`;
+  dot.title = title || (online ? 'Realtime Verbindung aktiv (WebSocket)' : 'Realtime Verbindung getrennt');
+}
+
+function showTypingIndicatorFor(record) {
+  if (!activeContact) return;
+  const matches = (record.room_id && activeRoomId && record.room_id === activeRoomId) ||
+    (record.from_number && activeContact.number === record.from_number);
+  if (!matches) return;
+  const el = document.getElementById('typing-indicator');
+  if (!el) return;
+  el.classList.remove('hidden');
+  clearTimeout(typingTimeout);
+  typingTimeout = setTimeout(() => el.classList.add('hidden'), 2500);
+}
+
+function handleRealtimeEvent(data) {
+  if (!data || typeof data !== 'object') return;
+  switch (data.type) {
+    case 'message':
+      if (data.message) {
+        handleIncomingMessage(data.message).catch(err => {
+          if (data.message && data.message.id) processedMsgIds.delete(data.message.id);
+          console.error('Incoming message error:', err);
+        });
+      }
+      break;
+    case 'message_deleted':
+      if (data.id) {
+        removeMessageBubble(data.id);
+        if (activeContact) removeLocalChatMessage(activeContact.number, data.id);
+      }
+      break;
+    case 'messages_deleted':
+      if (Array.isArray(data.ids)) {
+        data.ids.forEach(id => {
+          removeMessageBubble(id);
+          if (activeContact) removeLocalChatMessage(activeContact.number, id);
+        });
+      }
+      break;
+    case 'chat_updated':
+      if (data.room_id) {
+        chatMetaCache[data.room_id] = { room_id: data.room_id, retention_mode: data.retention_mode, retention_seconds: data.retention_seconds };
+        if (activeRoomId && data.room_id === activeRoomId) {
+          syncRetentionSelector(chatMetaCache[data.room_id]);
+          if (activeContact) contactMetaCache[activeContact.number] = chatMetaCache[data.room_id];
+        }
+        loadChatOverview();
+      }
+      break;
+    case 'chat_deleted':
+      // Nur das Löschen durch den eigenen Nutzer leert den Chat; löscht der Peer, bleibt mein Verlauf.
+      if (data.room_id && data.deleted_by && currentUser && data.deleted_by === currentUser.id) {
+        Object.keys(contactMetaCache).forEach(num => {
+          if (contactMetaCache[num] && contactMetaCache[num].room_id === data.room_id) {
+            delete contactMetaCache[num];
+            sessionStorage.removeItem(SESSION_CHAT_PREFIX + num);
+          }
+        });
+        delete chatMetaCache[data.room_id];
+        if (activeRoomId && data.room_id === activeRoomId) {
+          const container = document.getElementById('messages-container');
+          if (container) container.innerHTML = '';
+          activeRoomId = null;
+          historyState.hasMore = false;
+          historyState.nextBefore = null;
+          if (activeContact) syncRetentionSelector(null);
+        }
+        loadChatOverview();
+      }
+      break;
+    case 'typing':
+      showTypingIndicatorFor(data);
+      break;
+    default:
+      break;
   }
 }
 
+function scheduleRealtimeReconnect() {
+  if (realtimeManualClose || !accessToken) return;
+  if (realtimeReconnectTimer) clearTimeout(realtimeReconnectTimer);
+  const attempt = Math.min(realtimeReconnectAttempts, 6);
+  const base = Math.min(30000, 1000 * Math.pow(2, attempt));
+  const delay = base + Math.floor(Math.random() * 500);
+  realtimeReconnectAttempts++;
+  realtimeReconnectTimer = setTimeout(() => {
+    realtimeReconnectTimer = null;
+    if (!realtimeManualClose && accessToken) connectRealtimeWebSocket();
+  }, delay);
+}
+
 function connectRealtimeWebSocket() {
-  const dot = document.getElementById('realtime-status-dot');
-
-  if (realtimeChannel) {
+  if (!accessToken) return;
+  realtimeManualClose = false;
+  if (realtimeReconnectTimer) {
+    clearTimeout(realtimeReconnectTimer);
+    realtimeReconnectTimer = null;
+  }
+  if (realtimePingTimer) {
+    clearInterval(realtimePingTimer);
+    realtimePingTimer = null;
+  }
+  if (realtimeSocket) {
     try {
-      if (supabaseClient) supabaseClient.removeChannel(realtimeChannel);
+      realtimeSocket.onopen = null;
+      realtimeSocket.onmessage = null;
+      realtimeSocket.onerror = null;
+      realtimeSocket.onclose = null;
+      realtimeSocket.close();
     } catch (e) {}
-    realtimeChannel = null;
-  }
-  if (heartbeatTimer) {
-    clearInterval(heartbeatTimer);
-    heartbeatTimer = null;
+    realtimeSocket = null;
   }
 
-  if (window.supabase && supabaseUrl && supabaseAnonKey) {
-    try {
-      const clientOptions = {};
-      if (accessToken) {
-        clientOptions.global = {
-          headers: { Authorization: `Bearer ${accessToken}` }
-        };
+  if (!realtimeOnlineListenerBound) {
+    realtimeOnlineListenerBound = true;
+    window.addEventListener('online', () => {
+      if (accessToken && !realtimeManualClose) {
+        realtimeReconnectAttempts = 0;
+        if (realtimeReconnectTimer) {
+          clearTimeout(realtimeReconnectTimer);
+          realtimeReconnectTimer = null;
+        }
+        connectRealtimeWebSocket();
       }
-      supabaseClient = window.supabase.createClient(supabaseUrl, supabaseAnonKey, clientOptions);
-
-      realtimeChannel = supabaseClient
-        .channel('schema-db-changes')
-        .on(
-          'postgres_changes',
-          {
-            event: 'INSERT',
-            schema: 'public',
-            table: 'messages'
-          },
-          async (payload) => {
-            if (payload && payload.new) {
-              try {
-                await handleIncomingMessage(payload.new);
-              } catch (err) {
-                console.error('Error processing realtime payload:', err);
-              }
-            }
-          }
-        )
-        .on('broadcast', { event: 'typing' }, (payload) => {
-          if (activeContact && payload && payload.payload && payload.payload.sender === activeContact.number) {
-            const typingEl = document.getElementById('typing-indicator');
-            if (typingEl) {
-              typingEl.classList.remove('hidden');
-              setTimeout(() => typingEl.classList.add('hidden'), 2500);
-            }
-          }
-        })
-        .on('broadcast', { event: 'call-signal' }, async (payload) => {
-          if (payload && payload.payload) {
-            const { encryptedPayload, recipient } = payload.payload;
-            const myNumbers = getMyAllNumbers();
-            if (myNumbers.includes(recipient)) {
-              const contact = contacts.find(c => c.number === payload.payload.sender);
-              if (contact && contact.sharedKey) {
-                try {
-                  const decryptedSignalStr = await decryptPayload(encryptedPayload, contact.sharedKey);
-                  const signalObj = JSON.parse(decryptedSignalStr);
-                  if (signalObj.type === 'call-signal') {
-                    await handleIncomingCallSignal(signalObj);
-                  }
-                } catch (e) {}
-              }
-            }
-          }
-        })
-        .subscribe((status, err) => {
-          if (status === 'SUBSCRIBED') {
-            if (dot) {
-              dot.className = 'dot online';
-              dot.title = "Realtime Verbindung aktiv (SUBSCRIBED)";
-            }
-          } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-            if (dot) {
-              dot.className = 'dot offline';
-              dot.title = `Realtime Status: ${status}`;
-            }
-          }
-        });
-      return;
-    } catch (err) {
-      console.error('Error creating Supabase Realtime client:', err);
-    }
+    });
   }
 
-  const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const wsUrl = `${protocol}//${location.host}/api/realtime`;
-
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const url = `${protocol}//${window.location.host}/ws?token=${encodeURIComponent(accessToken)}`;
+  let ws;
   try {
-    realtimeSocket = new WebSocket(wsUrl);
-
-    realtimeSocket.onopen = () => {
-      if (dot) {
-        dot.className = 'dot online';
-        dot.title = "Realtime Verbindung aktiv";
-      }
-
-      const joinMsg = {
-        topic: "realtime:public:messages",
-        event: "phx_join",
-        payload: {
-          config: {
-            postgres_changes: [
-              {
-                event: "INSERT",
-                schema: "public",
-                table: "messages"
-              }
-            ]
-          }
-        },
-        ref: "1"
-      };
-      realtimeSocket.send(JSON.stringify(joinMsg));
-
-      heartbeatTimer = setInterval(() => {
-        if (realtimeSocket && realtimeSocket.readyState === WebSocket.OPEN) {
-          realtimeSocket.send(JSON.stringify({
-            topic: "phoenix",
-            event: "heartbeat",
-            payload: {},
-            ref: "hb"
-          }));
-        }
-      }, 25000);
-    };
-
-    realtimeSocket.onmessage = async (event) => {
-      try {
-        const message = JSON.parse(event.data);
-        const payload = message.payload || {};
-        const record = payload.record || (payload.data && payload.data.record) || payload.new;
-
-        if (record && (message.event === 'postgres_changes' || message.event === 'INSERT' || payload.type === 'INSERT')) {
-          await handleIncomingMessage(record);
-        }
-      } catch (e) {
-        console.error('Error processing WS message:', e);
-      }
-    };
-
-    realtimeSocket.onerror = (err) => {
-      if (dot) {
-        dot.className = 'dot offline';
-        dot.title = "Realtime Verbindung getrennt";
-      }
-    };
-
-    realtimeSocket.onclose = () => {
-      if (dot) {
-        dot.className = 'dot offline';
-      }
-      if (heartbeatTimer) clearInterval(heartbeatTimer);
-      setTimeout(connectRealtimeWebSocket, 5000);
-    };
-  } catch (err) {
-    if (dot) dot.className = 'dot offline';
+    ws = new WebSocket(url);
+  } catch (e) {
+    scheduleRealtimeReconnect();
+    return;
   }
+  realtimeSocket = ws;
+
+  ws.onopen = () => {
+    if (realtimeSocket !== ws) return;
+    realtimeReconnectAttempts = 0;
+    setRealtimeDot(true, 'Realtime Verbindung aktiv (Durable Objects WebSocket)');
+    if (realtimePingTimer) clearInterval(realtimePingTimer);
+    realtimePingTimer = setInterval(() => {
+      if (realtimeSocket && realtimeSocket.readyState === WebSocket.OPEN) {
+        try { realtimeSocket.send(JSON.stringify({ type: 'ping' })); } catch (e) {}
+      }
+    }, 25000);
+    // Nach (Re-)Connect aktiven Chat und Chatliste aus D1 synchronisieren
+    if (activeContact && !activeContact.isSupport) {
+      loadAndRenderChatHistory(activeContact.number, { silent: true });
+    }
+    syncChatsAndMessages();
+  };
+
+  ws.onmessage = (event) => {
+    if (realtimeSocket !== ws) return;
+    try {
+      const data = JSON.parse(event.data);
+      if (data && data.type === 'pong') return;
+      handleRealtimeEvent(data);
+    } catch (e) {}
+  };
+
+  ws.onerror = () => {
+    setRealtimeDot(false, 'Realtime Verbindung getrennt');
+  };
+
+  ws.onclose = () => {
+    if (realtimeSocket !== ws) return;
+    realtimeSocket = null;
+    if (realtimePingTimer) {
+      clearInterval(realtimePingTimer);
+      realtimePingTimer = null;
+    }
+    setRealtimeDot(false, 'Realtime Verbindung getrennt – verbinde neu...');
+    if (!realtimeManualClose) scheduleRealtimeReconnect();
+  };
 }
 
 // --- QR CODE & SCANNER ---
@@ -5010,6 +5978,8 @@ function displayQrCode(text) {
 }
 
 function startQrScanner() {
+  const quickModal = document.getElementById('quick-action-modal');
+  if (quickModal) quickModal.classList.add('hidden');
   document.getElementById('scanner-modal').classList.remove('hidden');
   if (typeof Html5Qrcode !== 'undefined') {
     html5QrScanner = new Html5Qrcode("qr-reader");

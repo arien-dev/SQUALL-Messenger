@@ -1,0 +1,5 @@
+node_modules/
+.wrangler/
+.dev.vars
+.reference_worker_src.js
+server.log

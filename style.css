@@ -3607,3 +3607,1205 @@ input:checked + .slider:before {
     scroll-behavior: auto !important;
   }
 }
+
+/* ==========================================================================
+   WhatsApp-nahe Oberfläche & auth-first Landing (2026 Redesign)
+   ========================================================================== */
+
+:root {
+  --wa-green: #00a884;
+  --wa-green-dark: #008069;
+  --wa-panel: #ffffff;
+  --wa-header: #f0f2f5;
+  --wa-chat-bg: #efeae2;
+  --wa-border: #e9edef;
+  --wa-text: #111b21;
+  --wa-muted: #667781;
+  --wa-own-bubble: #d9fdd3;
+  --wa-other-bubble: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --wa-panel: #111b21;
+    --wa-header: #202c33;
+    --wa-chat-bg: #0b141a;
+    --wa-border: #222d34;
+    --wa-text: #e9edef;
+    --wa-muted: #8696a0;
+    --wa-own-bubble: #005c4b;
+    --wa-other-bubble: #202c33;
+  }
+}
+
+body {
+  background: var(--bg-page);
+}
+
+/* ---------- Auth-first Landing ---------- */
+.auth-landing {
+  max-width: 1080px;
+  padding: 32px 24px;
+}
+
+.auth-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 420px;
+  gap: 56px;
+  align-items: center;
+  min-height: calc(100dvh - 64px);
+}
+
+.auth-brand {
+  margin-bottom: 28px;
+}
+
+.auth-title {
+  font-size: clamp(2.6rem, 5vw, 4.2rem);
+  line-height: 1.02;
+  letter-spacing: -0.045em;
+  font-weight: 800;
+  color: var(--label);
+}
+
+.auth-lead {
+  margin-top: 18px;
+  max-width: 460px;
+  font-size: 17px;
+  line-height: 1.55;
+  color: var(--label-2);
+}
+
+.auth-points {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin: 30px 0 26px;
+  max-width: 470px;
+}
+
+.auth-points li {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+}
+
+.auth-point-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--fill);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 19px;
+  flex-shrink: 0;
+}
+
+.auth-points strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--label);
+}
+
+.auth-points small {
+  display: block;
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--label-2);
+}
+
+.docs-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent-text);
+  text-decoration: none;
+}
+
+.docs-link:hover {
+  text-decoration: underline;
+}
+
+.auth-legal {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 30px;
+  font-size: 12px;
+}
+
+.auth-legal a {
+  color: var(--label-2);
+  text-decoration: none;
+}
+
+.auth-legal a:hover {
+  color: var(--label);
+}
+
+.auth-card {
+  width: 100%;
+  padding: 26px;
+  box-shadow: var(--shadow-card);
+  align-self: center;
+}
+
+.auth-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 22px;
+  border-radius: 12px;
+  background: var(--fill);
+}
+
+.auth-tab {
+  flex: 1;
+  min-height: 40px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--label-2);
+  font-size: 14px;
+  font-weight: 600;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.auth-tab.active {
+  background: var(--surface);
+  color: var(--label);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.auth-panel .form-group {
+  margin-bottom: 14px;
+}
+
+.auth-panel .full-width-btn {
+  margin-top: 4px;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 2px 0 16px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--label);
+  cursor: pointer;
+}
+
+.checkbox-row input {
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  margin-top: 1px;
+  padding: 0;
+  accent-color: var(--accent-fill);
+  flex-shrink: 0;
+}
+
+.checkbox-row small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--label-2);
+}
+
+.saved-login-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  border-radius: 12px;
+  background: var(--accent-tint);
+}
+
+.saved-login-info span {
+  display: block;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--label-2);
+}
+
+.saved-login-info strong {
+  display: block;
+  margin-top: 2px;
+  font-size: 15px;
+  color: var(--label);
+}
+
+.text-btn {
+  border: none;
+  background: transparent;
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px;
+  white-space: nowrap;
+}
+
+.passkey-btn {
+  margin-top: 8px;
+}
+
+/* ---------- App: WhatsApp-Web-Layout ---------- */
+.app-container {
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+  min-height: 0;
+  padding: 0;
+  display: block;
+}
+
+.main-chat-card.wa-shell {
+  width: 100%;
+  max-width: 1600px;
+  height: 100%;
+  margin: 0 auto;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--wa-panel);
+}
+
+.wa-shell .sidebar {
+  width: 30%;
+  min-width: 300px;
+  max-width: 420px;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  background: var(--wa-panel);
+  border-right: 1px solid var(--wa-border);
+}
+
+.wa-sidebar-top {
+  position: relative;
+  padding: 10px 12px;
+  background: var(--wa-header);
+  border-bottom: 1px solid var(--wa-border);
+  flex-shrink: 0;
+}
+
+.wa-shell .user-profile {
+  padding: 0;
+  border-bottom: none;
+  gap: 10px;
+}
+
+.wa-shell .user-profile .avatar {
+  width: 40px;
+  height: 40px;
+  background: var(--fill-2);
+  color: var(--wa-muted);
+}
+
+.wa-shell .profile-info h3 {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--wa-text);
+}
+
+.wa-shell .id-badge {
+  font-size: 11px;
+  color: var(--wa-muted);
+}
+
+.wa-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.wa-new-btn {
+  width: 38px;
+  height: 38px;
+  min-width: 38px;
+  min-height: 38px;
+  border-radius: 50%;
+  background: var(--wa-green);
+  color: #ffffff;
+  font-size: 24px;
+  line-height: 1;
+  font-weight: 400;
+}
+
+.wa-new-btn:hover {
+  background: var(--wa-green-dark);
+}
+
+.wa-dropdown {
+  position: absolute;
+  top: calc(100% - 2px);
+  right: 12px;
+  z-index: 120;
+  min-width: 210px;
+  padding: 6px;
+  border: 1px solid var(--wa-border);
+  border-radius: 10px;
+  background: var(--wa-panel);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wa-dropdown button {
+  width: 100%;
+  padding: 10px 12px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--wa-text);
+  font-size: 14px;
+  text-align: left;
+}
+
+.wa-dropdown button:hover {
+  background: var(--wa-header);
+}
+
+.wa-dropdown .danger-text {
+  color: var(--danger) !important;
+}
+
+.wa-shell .search-bar-wrapper {
+  padding: 8px 12px;
+  background: var(--wa-panel);
+  border-bottom: 1px solid var(--wa-border);
+  flex-shrink: 0;
+}
+
+.wa-shell .search-bar-input {
+  min-height: 38px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--wa-header);
+  color: var(--wa-text);
+  font-size: 14px;
+}
+
+.wa-shell .search-bar-input:focus {
+  background: var(--wa-panel);
+  border-color: var(--wa-green);
+  box-shadow: 0 0 0 2px rgba(0, 168, 132, 0.16);
+}
+
+.wa-list-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 8px 8px;
+}
+
+.wa-shell .section-title {
+  padding: 12px 8px 4px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--wa-muted);
+}
+
+.wa-shell .section-title-spaced {
+  margin-top: 4px;
+}
+
+.wa-shell .contacts-list {
+  margin: 0;
+  gap: 0;
+}
+
+.wa-shell .contact-item {
+  min-height: 64px;
+  padding: 9px 8px;
+  border-radius: 0;
+  border-bottom: 1px solid var(--wa-border);
+  gap: 12px;
+}
+
+.wa-shell .contact-item:hover {
+  background: var(--wa-header);
+}
+
+.wa-shell .contact-item.active {
+  background: var(--wa-header);
+}
+
+.wa-shell .contact-item .avatar {
+  width: 48px;
+  height: 48px;
+  background: var(--fill-2);
+  color: var(--wa-muted);
+  font-size: 14px;
+}
+
+.wa-shell .contact-item .contact-name {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--wa-text);
+}
+
+.wa-shell .contact-preview {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--wa-muted);
+}
+
+.wa-shell .contact-type-tag {
+  font-size: 10px;
+  padding: 2px 6px;
+  background: var(--wa-header);
+  color: var(--wa-muted);
+}
+
+.wa-shell .sidebar-footer {
+  margin-top: 0;
+  padding: 8px 12px;
+  border-top: 1px solid var(--wa-border);
+  font-size: 11px;
+  color: var(--wa-muted);
+}
+
+.wa-shell .sidebar-footer a {
+  color: var(--wa-muted);
+  text-decoration: none;
+}
+
+.wa-shell .chat-viewport {
+  background-color: var(--wa-chat-bg);
+  background-image:
+    radial-gradient(circle at 20% 20%, rgba(0, 0, 0, 0.025) 0 1px, transparent 1px),
+    radial-gradient(circle at 70% 60%, rgba(0, 0, 0, 0.02) 0 1px, transparent 1px);
+  background-size: 26px 26px, 34px 34px;
+}
+
+.wa-shell .chat-header {
+  flex-wrap: nowrap;
+  gap: 10px;
+  padding: 8px 16px;
+  background: var(--wa-header);
+  border-bottom: 1px solid var(--wa-border);
+  position: relative;
+}
+
+.wa-shell .active-user-info {
+  padding: 2px 4px;
+  margin: 0;
+  border-radius: 8px;
+}
+
+.wa-shell .active-user-info:hover {
+  background: var(--fill);
+}
+
+.wa-shell .active-user-info .avatar {
+  width: 40px;
+  height: 40px;
+  background: var(--fill-2);
+  color: var(--wa-muted);
+}
+
+.wa-shell #active-contact-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--wa-text);
+}
+
+.wa-shell .status-indicator {
+  font-size: 11px;
+  color: var(--wa-muted);
+}
+
+.wa-shell .chat-header-actions {
+  margin-left: auto;
+  flex-wrap: nowrap;
+  gap: 2px;
+  position: relative;
+}
+
+.wa-shell .chat-header-actions .icon-btn {
+  color: var(--wa-muted);
+}
+
+.wa-shell .call-action-btn {
+  background: transparent;
+  color: var(--wa-muted);
+  border-radius: 50%;
+}
+
+.wa-shell .call-action-btn:hover {
+  background: var(--fill);
+  border: none;
+}
+
+.wa-shell .chat-options-menu {
+  top: calc(100% + 8px);
+  right: 0;
+  width: 230px;
+  padding: 8px;
+}
+
+.wa-shell .chat-options-menu label {
+  display: block;
+  margin: 8px 8px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wa-muted);
+}
+
+.wa-shell .chat-options-menu select {
+  width: 100%;
+  min-height: 36px;
+  background: var(--wa-header);
+  color: var(--wa-text);
+}
+
+.wa-shell .messages-container {
+  padding: 20px 7%;
+  background: transparent;
+}
+
+.wa-shell .msg-bubble {
+  max-width: 65%;
+  padding: 7px 9px 6px;
+  border-radius: 8px;
+  font-size: 14.5px;
+  line-height: 1.4;
+  box-shadow: 0 1px 0.5px rgba(0, 0, 0, 0.13);
+}
+
+.wa-shell .msg-bubble.own {
+  background: var(--wa-own-bubble);
+  color: #111b21;
+  border-top-right-radius: 2px;
+}
+
+.wa-shell .msg-bubble.other {
+  background: var(--wa-other-bubble);
+  color: var(--wa-text);
+  border-top-left-radius: 2px;
+}
+
+.wa-shell .msg-bubble.own .msg-meta,
+.wa-shell .msg-bubble.other .msg-meta {
+  color: rgba(17, 27, 33, 0.45);
+}
+
+.wa-shell .empty-state {
+  background: transparent;
+  color: var(--wa-muted);
+}
+
+.wa-shell .empty-state h3 {
+  color: var(--wa-text);
+  font-size: 22px;
+  font-weight: 300;
+}
+
+.wa-shell .empty-state p {
+  font-size: 14px;
+}
+
+.wa-shell .empty-icon {
+  width: 88px;
+  height: 88px;
+  background: var(--wa-header);
+  color: var(--wa-muted);
+}
+
+.wa-shell .message-input-area {
+  gap: 6px;
+  padding: 8px 14px;
+  background: var(--wa-header);
+  border-top: none;
+}
+
+.wa-shell .input-actions-left {
+  gap: 0;
+}
+
+.wa-shell .input-actions-left .icon-btn {
+  color: var(--wa-muted);
+}
+
+.wa-shell #message-input {
+  min-height: 42px;
+  padding: 10px 14px;
+  border: none;
+  border-radius: 8px;
+  background: var(--wa-panel);
+  color: var(--wa-text);
+}
+
+.wa-shell #message-input:focus {
+  box-shadow: 0 0 0 2px rgba(0, 168, 132, 0.18);
+}
+
+.wa-shell .send-btn {
+  width: 42px;
+  min-width: 42px;
+  height: 42px;
+  min-height: 42px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--wa-green);
+  color: #ffffff;
+}
+
+.wa-shell .send-btn:hover {
+  background: var(--wa-green-dark);
+}
+
+.wa-shell .support-disclaimer {
+  background: var(--wa-panel);
+  border-bottom: 1px solid var(--wa-border);
+  color: var(--wa-text);
+}
+
+.wa-shell .support-disclaimer-text strong {
+  color: var(--wa-text);
+}
+
+.wa-shell .support-disclaimer-text p {
+  color: var(--wa-muted);
+}
+
+.wa-shell .support-disclaimer-text a {
+  color: var(--wa-green-dark);
+  font-weight: 600;
+}
+
+.wa-shell .prompt-bar {
+  background: var(--wa-panel);
+  border-bottom: 1px solid var(--wa-border);
+}
+
+/* ---------- Quick actions, Passkeys & Support ---------- */
+.wa-action-sheet {
+  max-width: 420px;
+  text-align: left;
+}
+
+.wa-action-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 13px 12px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--label);
+  text-align: left;
+}
+
+.wa-action-row:hover {
+  background: var(--fill);
+}
+
+.wa-action-row > span {
+  width: 38px;
+  font-size: 22px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.wa-action-row strong {
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.wa-action-row small {
+  display: block;
+  margin-top: 1px;
+  font-size: 12px;
+  color: var(--label-2);
+}
+
+.passkey-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.passkey-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--fill);
+  font-size: 13px;
+}
+
+.passkey-item strong {
+  display: block;
+  font-size: 13px;
+}
+
+.passkey-item small {
+  display: block;
+  margin-top: 1px;
+  font-size: 11px;
+  color: var(--label-2);
+}
+
+.passkey-empty {
+  padding: 8px 0;
+  font-size: 12px;
+  color: var(--label-2);
+}
+
+.support-ticket-card {
+  max-width: 520px;
+  text-align: left;
+}
+
+.support-ticket-card textarea,
+.form-group textarea {
+  width: 100%;
+  min-height: 110px;
+  padding: 10px 12px;
+  border: 1px solid var(--separator);
+  border-radius: 10px;
+  background: var(--fill);
+  color: var(--label);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.support-ticket-card textarea:focus,
+.form-group textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-tint);
+}
+
+.support-mail-hint {
+  margin: 2px 0 14px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--label-2);
+}
+
+.support-mail-hint a {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.ticket-category {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--fill);
+  color: var(--label-2);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+/* ---------- Responsive ---------- */
+@media (max-width: 900px) {
+  .auth-shell {
+    grid-template-columns: 1fr;
+    gap: 28px;
+    min-height: auto;
+    padding: 12px 0 24px;
+  }
+
+  .auth-intro {
+    text-align: left;
+  }
+
+  .auth-title {
+    font-size: clamp(2.2rem, 8vw, 3rem);
+  }
+
+  .auth-lead {
+    font-size: 16px;
+  }
+
+  .auth-points {
+    margin: 22px 0 20px;
+  }
+
+  .auth-card {
+    max-width: 520px;
+  }
+}
+
+@media (max-width: 767px) {
+  .auth-landing {
+    padding: 20px 16px 32px;
+  }
+
+  .auth-shell {
+    gap: 22px;
+  }
+
+  .auth-title {
+    font-size: 2.15rem;
+  }
+
+  .auth-points {
+    gap: 12px;
+  }
+
+  .auth-point-icon {
+    width: 36px;
+    height: 36px;
+    font-size: 17px;
+  }
+
+  .auth-card {
+    padding: 20px;
+  }
+
+  .wa-shell .sidebar {
+    top: 0;
+    bottom: 0;
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    border-right: none;
+  }
+
+  .wa-shell .chat-header {
+    flex-wrap: nowrap;
+  }
+
+  .wa-shell .chat-header-actions {
+    width: auto;
+    margin-left: auto;
+    overflow: visible;
+    flex-wrap: nowrap;
+  }
+
+  .wa-shell .chat-options-menu {
+    right: 0;
+  }
+
+  .wa-shell .messages-container {
+    padding: 14px 10px;
+  }
+
+  .wa-shell .msg-bubble {
+    max-width: 86%;
+  }
+
+  .wa-shell .message-input-area {
+    padding: 8px 8px calc(8px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .wa-shell .input-actions-left .icon-btn {
+    width: 34px;
+    min-width: 34px;
+  }
+}
+
+/* ---------- UI icons & compact auth layout ---------- */
+.ui-sprite {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
+.ui-icon {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+.auth-point-icon .ui-icon {
+  width: 20px;
+  height: 20px;
+}
+
+.wa-dropdown button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.wa-action-row > span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wa-action-row .ui-icon {
+  width: 20px;
+  height: 20px;
+}
+
+.support-disclaimer-icon {
+  display: flex;
+  align-items: center;
+}
+
+.support-disclaimer-icon .ui-icon {
+  width: 20px;
+  height: 20px;
+}
+
+.call-action-btn .ui-icon,
+.send-btn .ui-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.passkey-btn,
+#unlock-session-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.passkey-btn .ui-icon,
+#unlock-session-btn .ui-icon {
+  width: 17px;
+  height: 17px;
+}
+
+.inline-edit-btn .ui-icon {
+  width: 14px;
+  height: 14px;
+}
+
+@media (max-width: 900px) {
+  .auth-shell {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .auth-intro {
+    display: contents;
+  }
+
+  .auth-intro-head {
+    order: 1;
+  }
+
+  .auth-card {
+    order: 2;
+    width: 100%;
+    max-width: 520px;
+    align-self: center;
+  }
+
+  .auth-intro-details {
+    order: 3;
+    width: 100%;
+  }
+
+  .auth-brand {
+    margin-bottom: 18px;
+  }
+
+  .auth-title {
+    font-size: clamp(2rem, 6vw, 2.6rem);
+  }
+
+  .auth-lead {
+    margin-top: 12px;
+  }
+
+  .auth-points {
+    margin: 18px 0 16px;
+  }
+}
+
+.avatar .ui-icon {
+  width: 20px;
+  height: 20px;
+}
+
+#active-avatar .ui-icon {
+  width: 22px;
+  height: 22px;
+}
+
+@media (max-width: 900px) and (max-height: 700px) {
+  .auth-brand {
+    margin-bottom: 10px;
+  }
+
+  .auth-title {
+    font-size: 1.8rem;
+  }
+
+  .auth-lead {
+    display: none;
+  }
+
+  .auth-card {
+    padding: 16px;
+  }
+
+  .auth-tabs {
+    margin-bottom: 14px;
+  }
+
+  .auth-panel .form-group {
+    margin-bottom: 10px;
+  }
+
+  .checkbox-row {
+    margin-bottom: 10px;
+  }
+}
+
+@media (max-width: 900px) and (max-height: 700px) {
+  .auth-card {
+    padding: 14px;
+  }
+
+  .auth-tabs {
+    margin-bottom: 12px;
+  }
+
+  .auth-panel .form-group {
+    margin-bottom: 8px;
+  }
+
+  .checkbox-row {
+    margin-bottom: 8px;
+  }
+}
+
+/* --- Chat-Aufbewahrung, Verlauf & Entschlüsselungsfehler --- */
+.chat-settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 300px;
+  overflow-y: auto;
+  margin-top: 10px;
+}
+
+.chat-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.chat-settings-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 120px;
+  flex: 1;
+}
+
+.chat-settings-name {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text-bright, #fff);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-settings-meta {
+  font-size: 11px;
+  color: var(--text-muted, #8b949e);
+}
+
+.chat-settings-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.chat-retention-select {
+  font-size: 12px;
+  padding: 6px 8px;
+  max-width: 190px;
+}
+
+.chat-delete-btn {
+  font-size: 12px;
+  padding: 6px 10px;
+}
+
+.load-older-btn {
+  display: block;
+  margin: 8px auto 12px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-secondary, #c9d1d9);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.load-older-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--text-bright, #fff);
+}
+
+.load-older-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.msg-decrypt-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--danger, #ff5c5c);
+}
+
+.msg-decrypt-error-bubble {
+  border: 1px solid rgba(255, 92, 92, 0.4) !important;
+}
+
+.msg-view-once-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  margin-right: 4px;
+}

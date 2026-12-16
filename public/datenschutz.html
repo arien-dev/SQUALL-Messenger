@@ -73,8 +73,8 @@
     </div>
 
     <div class="legal-section">
-      <h2>3. Täglicher Server-Wipe um 23:59 Uhr (Europe/Berlin)</h2>
-      <p>Um maximale Ephemerität zu gewährleisten, führt das System täglich um 23:59 Uhr (Europe/Berlin) über automatisierte Datenbank-Routinen (<code>pg_cron</code>) eine vollständige Bereinigung aus. Sämtliche ausgetauschten Nachrichten und temporären Uploads werden serverseitig unwiderruflich gelöscht.</p>
+      <h2>3. Speicherung &amp; Aufbewahrung (Cloudflare D1)</h2>
+      <p>Nachrichten werden ausschließlich verschlüsselt (Ciphertext, IV/Nonce, Zeitstempel, Sender-/Raum-ID) in Cloudflare D1 gespeichert und über Durable Objects in Echtzeit zugestellt. Standardmäßig bleiben Chats dauerhaft erhalten. Pro Chat kann eine Aufbewahrungsdauer (1 Stunde, 24 Stunden, 7 Tage oder 30 Tage), „Nach Ansehen löschen“ oder „Dauerhaft speichern“ eingestellt werden. Abgelaufene Nachrichten werden automatisch entfernt (regelmäßige Bereinigung + sofortige Entfernung bei „Nach Ansehen löschen“). Zusätzlich können Sie einzelne oder alle Chats jederzeit in den Einstellungen löschen.</p>
     </div>
 
     <div class="legal-section">
