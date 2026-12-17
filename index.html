@@ -2,10 +2,16 @@
 <html lang="de">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#0a101c" media="(prefers-color-scheme: dark)">
+  <meta name="application-name" content="SQUALL">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="SQUALL">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="format-detection" content="telephone=no">
   <title>SQUALL Encrypted Messenger</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="alternate icon" href="/favicon.ico">
@@ -48,6 +54,8 @@
     <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></symbol>
     <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 5.66 5.66l1.71-1.71"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 3v12"/><polyline points="8 7 12 3 16 7"/><path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/></symbol>
   </svg>
 
   <!-- TOP BANNER -->
@@ -172,6 +180,17 @@
             <div id="register-status" class="status-msg"></div>
           </form>
         </div>
+
+        <div id="pwa-install-panel" class="pwa-install-panel hidden">
+          <button id="pwa-install-btn" type="button" class="pwa-install-btn">
+            <span class="pwa-install-icon" aria-hidden="true"><svg class="ui-icon"><use href="#i-download"></use></svg></span>
+            <span class="pwa-install-copy">
+              <strong id="pwa-install-btn-title">Als App installieren</strong>
+              <small id="pwa-install-btn-subtitle">Auf dem Home-Bildschirm öffnen – im Vollbild, ohne Browser-Leiste.</small>
+            </span>
+            <span class="pwa-install-arrow" aria-hidden="true">→</span>
+          </button>
+        </div>
       </section>
     </div>
   </div>
@@ -199,6 +218,7 @@
             <button id="open-settings-btn" type="button"><svg class="ui-icon"><use href="#i-settings"></use></svg> Einstellungen</button>
             <button id="manage-burners-btn" type="button"><svg class="ui-icon"><use href="#i-mask"></use></svg> Burner-IDs</button>
             <button id="show-qr-btn" type="button"><svg class="ui-icon"><use href="#i-camera"></use></svg> QR-Code</button>
+            <button id="install-app-btn" type="button" class="hidden"><svg class="ui-icon"><use href="#i-download"></use></svg> App installieren</button>
             <button id="open-admin-btn" type="button" class="hidden"><svg class="ui-icon"><use href="#i-shield"></use></svg> Admin-Dashboard</button>
             <button id="panic-lock-btn" type="button" class="danger-text"><svg class="ui-icon"><use href="#i-alert"></use></svg> Notfall-Sperre</button>
             <button id="logout-btn" type="button"><svg class="ui-icon"><use href="#i-logout"></use></svg> Abmelden</button>
@@ -1406,6 +1426,50 @@
           <svg class="ui-icon"><use href="#i-unlock"></use></svg> <span>Session entsperren</span>
         </button>
       </form>
+    </div>
+  </div>
+
+  <!-- MODAL: APP INSTALLATION (PWA) -->
+  <div id="pwa-install-modal" class="modal-overlay hidden">
+    <div class="glass-card modal-card pwa-install-modal-card" role="dialog" aria-modal="true" aria-labelledby="pwa-install-modal-title">
+      <div class="modal-header">
+        <h3 id="pwa-install-modal-title">SQUALL als App installieren</h3>
+        <button id="close-pwa-install-modal-btn" class="icon-btn" type="button" aria-label="Schließen">&times;</button>
+      </div>
+      <div class="pwa-install-hero">
+        <div class="pwa-install-app-icon"><img src="/icon-192.png" alt="" width="56" height="56"></div>
+        <div>
+          <strong>SQUALL Messenger</strong>
+          <p>Öffne SQUALL direkt vom Home-Bildschirm – im Vollbild und ohne Browser-Leiste.</p>
+        </div>
+      </div>
+
+      <div id="pwa-steps-ios" class="pwa-steps hidden">
+        <ol>
+          <li><span class="pwa-step-num">1</span><div><strong>Teilen-Menü öffnen</strong><small>Tippe in Safari unten auf das Teilen-Symbol <svg class="ui-icon pwa-inline-icon"><use href="#i-share"></use></svg> (Quadrat mit Pfeil nach oben).</small></div></li>
+          <li><span class="pwa-step-num">2</span><div><strong>„Zum Home-Bildschirm“ wählen</strong><small>Scrolle im Menü nach unten und tippe auf „Zum Home-Bildschirm“.</small></div></li>
+          <li><span class="pwa-step-num">3</span><div><strong>„Hinzufügen“ antippen</strong><small>SQUALL erscheint dann mit dem App-Symbol auf deinem Home-Bildschirm.</small></div></li>
+        </ol>
+        <p class="pwa-install-note">Hinweis: Auf dem iPhone funktioniert das Hinzufügen nur in Safari.</p>
+      </div>
+
+      <div id="pwa-steps-android" class="pwa-steps hidden">
+        <ol>
+          <li><span class="pwa-step-num">1</span><div><strong>Browser-Menü öffnen</strong><small>Tippe oben rechts auf das Menü-Symbol (⋮).</small></div></li>
+          <li><span class="pwa-step-num">2</span><div><strong>„App installieren“ wählen</strong><small>Je nach Browser heißt der Punkt auch „Zum Startbildschirm hinzufügen“.</small></div></li>
+          <li><span class="pwa-step-num">3</span><div><strong>Installation bestätigen</strong><small>SQUALL liegt danach als App auf deinem Home-Bildschirm.</small></div></li>
+        </ol>
+      </div>
+
+      <div id="pwa-steps-desktop" class="pwa-steps hidden">
+        <ol>
+          <li><span class="pwa-step-num">1</span><div><strong>Installations-Symbol suchen</strong><small>In Chrome oder Edge findest du es rechts in der Adressleiste.</small></div></li>
+          <li><span class="pwa-step-num">2</span><div><strong>Alternativ das Browser-Menü öffnen</strong><small>Wähle „App installieren“ oder „Diese Seite als App installieren“.</small></div></li>
+          <li><span class="pwa-step-num">3</span><div><strong>Installation bestätigen</strong><small>SQUALL startet danach in einem eigenen Fenster – auch über Startmenü oder Dock.</small></div></li>
+        </ol>
+      </div>
+
+      <button id="pwa-install-modal-close-btn" type="button" class="btn primary-btn full-width-btn pwa-install-done-btn">Verstanden</button>
     </div>
   </div>
 

@@ -1,14 +1,88 @@
-// Service Worker for SQUALL PWA Web Push Notifications & Calls
+// Service Worker for SQUALL PWA: App-Shell-Cache & Web Push Notifications
 
+const CACHE_NAME = 'squall-shell-v2';
+const APP_SHELL = [
+  '/',
+  '/index.html',
+  '/style.css',
+  '/app.js',
+  '/site.webmanifest',
+  '/favicon.svg',
+  '/favicon.ico',
+  '/apple-touch-icon.png',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/icon-maskable-512.png',
+  '/logo-light.svg',
+  '/logo-dark.svg',
+  '/vendor/simplewebauthn-browser.js'
+];
+
+// --- App-Shell vorinstallieren ---
 self.addEventListener('install', (event) => {
-  self.skipWaiting();
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    await Promise.allSettled(APP_SHELL.map(async (url) => {
+      try {
+        const response = await fetch(new Request(url, { cache: 'reload' }));
+        if (response && response.ok) await cache.put(url, response);
+      } catch (e) {}
+    }));
+    await self.skipWaiting();
+  })());
 });
 
+// --- Alte Caches entfernen ---
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(
+      keys
+        .filter((key) => key.startsWith('squall-shell-') && key !== CACHE_NAME)
+        .map((key) => caches.delete(key))
+    );
+    await self.clients.claim();
+  })());
 });
 
-// Push Notification Handler
+// --- Fetch: nur statische eigene Dateien cachen, niemals API- oder Nachrichtendaten ---
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.method !== 'GET') return;
+
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/') || url.pathname === '/ws' || url.pathname === '/sw.js') return;
+
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE_NAME);
+
+    try {
+      const response = await fetch(request);
+      if (response && response.ok && response.type === 'basic') {
+        try {
+          await cache.put(request, response.clone());
+        } catch (e) {}
+      }
+      return response;
+    } catch (err) {
+      const cached = await cache.match(request);
+      if (cached) return cached;
+
+      if (request.mode === 'navigate') {
+        const shell = (await cache.match('/index.html')) || (await cache.match('/'));
+        if (shell) return shell;
+      }
+
+      return new Response('SQUALL ist offline. Bitte prüfe deine Internetverbindung.', {
+        status: 503,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+      });
+    }
+  })());
+});
+
+// --- Push Notification Handler ---
 self.addEventListener('push', (event) => {
   let data = {};
   if (event.data) {
@@ -54,7 +128,7 @@ self.addEventListener('push', (event) => {
   );
 });
 
-// Notification Click Handler
+// --- Notification Click Handler ---
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 

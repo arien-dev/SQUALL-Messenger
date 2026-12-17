@@ -6597,3 +6597,440 @@ body {
   }
 }
 
+/* ==========================================================================
+   PWA-Installation, Desktop- & Mobile-Feinschliff
+   ========================================================================== */
+
+html {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Installations-Panel auf der Landingpage */
+.pwa-install-panel {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--separator);
+}
+
+.pwa-install-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 12px;
+  border: 1px solid var(--separator);
+  border-radius: 14px;
+  background: var(--fill);
+  color: var(--label);
+  text-align: left;
+  touch-action: manipulation;
+  transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.12s ease;
+}
+
+.pwa-install-btn:hover {
+  background: var(--fill-2);
+  border-color: var(--separator-strong);
+}
+
+.pwa-install-btn:active {
+  transform: scale(0.985);
+}
+
+.pwa-install-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--accent-tint);
+  color: var(--accent-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pwa-install-icon .ui-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.pwa-install-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.pwa-install-copy strong {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--label);
+}
+
+.pwa-install-copy small {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--label-2);
+}
+
+.pwa-install-arrow {
+  color: var(--label-2);
+  font-size: 15px;
+  flex-shrink: 0;
+}
+
+/* Installations-Anleitung (Modal / Bottom-Sheet) */
+.pwa-install-modal-card {
+  max-width: 460px;
+  text-align: left;
+}
+
+.pwa-install-hero {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 2px 0 14px;
+}
+
+.pwa-install-app-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  overflow: hidden;
+  flex-shrink: 0;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+}
+
+.pwa-install-app-icon img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.pwa-install-hero strong {
+  display: block;
+  font-size: 15px;
+  color: var(--wa-text, var(--label));
+}
+
+.pwa-install-hero p {
+  margin-top: 3px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--wa-muted, var(--label-2));
+}
+
+.pwa-steps ol {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+}
+
+.pwa-steps li {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--wa-header, var(--fill));
+  border: 1px solid var(--wa-border, var(--separator));
+}
+
+.pwa-step-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--wa-green, var(--accent-fill));
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pwa-steps strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--wa-text, var(--label));
+}
+
+.pwa-steps small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--wa-muted, var(--label-2));
+}
+
+.pwa-inline-icon {
+  width: 14px;
+  height: 14px;
+  vertical-align: -2px;
+}
+
+.pwa-install-note {
+  margin-top: 10px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--wa-muted, var(--label-2));
+}
+
+.pwa-install-done-btn {
+  margin-top: 16px;
+}
+
+/* App-Shell: robuste Viewport-Höhe, saubere Scrollflächen */
+.app-container {
+  height: 100vh;
+  height: 100dvh;
+}
+
+.wa-shell .sidebar {
+  width: clamp(300px, 27vw, 390px);
+}
+
+.wa-sidebar-top {
+  padding: calc(10px + env(safe-area-inset-top, 0px)) calc(12px + env(safe-area-inset-right, 0px)) 10px calc(12px + env(safe-area-inset-left, 0px));
+}
+
+.wa-shell .sidebar-footer {
+  padding: 8px calc(12px + env(safe-area-inset-right, 0px)) calc(8px + env(safe-area-inset-bottom, 0px)) calc(12px + env(safe-area-inset-left, 0px));
+}
+
+.wa-shell .wa-list-scroll,
+.wa-shell .messages-container {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.wa-shell .messages-container {
+  scrollbar-gutter: stable;
+}
+
+.wa-shell .active-user-info {
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.wa-shell .active-user-info > div:last-child {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.wa-shell #active-contact-name {
+  min-width: 0;
+  overflow: hidden;
+}
+
+#active-contact-name .contact-name-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wa-shell .status-indicator {
+  max-width: 100%;
+}
+
+#active-contact-subtext {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wa-shell .verified-badge,
+.wa-shell .badge-founder,
+.wa-shell .badge-supporter {
+  flex-shrink: 0;
+}
+
+.wa-shell .chat-header-actions {
+  flex-shrink: 0;
+}
+
+.wa-shell .chat-options-menu {
+  max-width: calc(100vw - 24px);
+}
+
+
+/* Mobile: Safe Areas, kompaktere Kopfzeile & Touch-Ziele */
+@media (max-width: 767px) {
+  .wa-shell .sidebar {
+    top: 0;
+    bottom: 0;
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    padding-bottom: 0;
+    overscroll-behavior: contain;
+  }
+
+  .wa-shell .wa-list-scroll {
+    padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .wa-shell .chat-header {
+    gap: 6px;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) calc(8px + env(safe-area-inset-right, 0px)) 8px calc(8px + env(safe-area-inset-left, 0px));
+  }
+
+  .wa-shell .messages-container {
+    padding-left: calc(10px + env(safe-area-inset-left, 0px));
+    padding-right: calc(10px + env(safe-area-inset-right, 0px));
+  }
+
+  .wa-shell .message-input-area {
+    padding-left: calc(8px + env(safe-area-inset-left, 0px));
+    padding-right: calc(8px + env(safe-area-inset-right, 0px));
+  }
+
+  .wa-shell .input-actions-left .icon-btn {
+    width: 34px;
+    min-width: 34px;
+    height: 42px;
+    min-height: 42px;
+    padding: 8px 4px;
+  }
+
+  .wa-top-actions {
+    gap: 2px;
+  }
+
+  .wa-top-actions .icon-btn {
+    min-width: 40px;
+    min-height: 40px;
+    width: 40px;
+    height: 40px;
+  }
+
+  .wa-top-actions .wa-new-btn {
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  .wa-shell .search-bar-input {
+    min-height: 42px;
+  }
+
+  .wa-dropdown {
+    min-width: 228px;
+  }
+
+  .wa-dropdown button {
+    min-height: 44px;
+    padding: 10px 12px;
+    font-size: 15px;
+  }
+
+  .auth-landing {
+    padding-top: calc(20px + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(32px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .pwa-install-panel {
+    margin-top: 16px;
+    padding-top: 14px;
+  }
+
+  .pwa-install-btn {
+    min-height: 56px;
+  }
+}
+
+@media (max-width: 480px) {
+  .wa-shell .inline-edit-btn {
+    display: none;
+  }
+
+  .wa-shell .message-input-area {
+    gap: 4px;
+    padding: 8px 6px calc(8px + env(safe-area-inset-bottom, 0px));
+    padding-left: calc(6px + env(safe-area-inset-left, 0px));
+    padding-right: calc(6px + env(safe-area-inset-right, 0px));
+  }
+
+  .wa-shell .input-actions-left {
+    gap: 0;
+  }
+
+  .wa-shell .input-actions-left .icon-btn {
+    width: 34px;
+    min-width: 34px;
+    height: 42px;
+    min-height: 42px;
+  }
+
+  .pwa-install-btn {
+    gap: 10px;
+    padding: 10px;
+  }
+
+  .pwa-install-arrow {
+    display: none;
+  }
+}
+
+@media (max-width: 360px) {
+  .wa-shell .chat-header {
+    gap: 4px;
+    padding-left: calc(6px + env(safe-area-inset-left, 0px));
+    padding-right: calc(6px + env(safe-area-inset-right, 0px));
+  }
+
+  .wa-shell .chat-header-actions {
+    gap: 0;
+  }
+
+  .wa-shell .chat-header-actions .icon-btn {
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    min-height: 40px;
+    padding: 7px;
+  }
+
+  .wa-shell .active-user-info .avatar {
+    width: 36px;
+    height: 36px;
+  }
+
+  .wa-shell .back-nav-btn {
+    min-width: 38px;
+    padding: 8px;
+  }
+
+  .wa-shell .input-actions-left .icon-btn {
+    width: 30px;
+    min-width: 30px;
+    padding: 7px 3px;
+  }
+
+  .wa-shell #message-input {
+    padding: 9px 11px;
+  }
+
+  .wa-shell .send-btn {
+    width: 40px;
+    min-width: 40px;
+    height: 40px;
+    min-height: 40px;
+  }
+}
+
+/* Sehr breite Desktops: App-Shell sauber begrenzen */
+@media (min-width: 1601px) {
+  .main-chat-card.wa-shell {
+    border-left: 1px solid var(--wa-border);
+    border-right: 1px solid var(--wa-border);
+  }
+}

@@ -1,11 +1,18 @@
 {
+  "id": "/",
   "name": "SQUALL Messenger",
   "short_name": "SQUALL",
-  "description": "Anonymer, spurenloser E2EE Web Messenger",
+  "description": "Anonymer, Ende-zu-Ende verschlüsselter Messenger ohne E-Mail oder Telefonnummer",
+  "lang": "de",
+  "dir": "ltr",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
   "background_color": "#0a101c",
   "theme_color": "#0a101c",
+  "categories": ["social", "communication"],
   "icons": [
     {
       "src": "/icon-192.png",

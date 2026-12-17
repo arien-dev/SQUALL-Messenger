@@ -76,6 +76,8 @@ function getFounderBadgeHtml(username, extraClass = '') {
 let publicBannerConfig = null;
 let vapidPublicKey = null;
 let swRegistration = null;
+let deferredPwaInstallPrompt = null;
+let pwaAppInstalled = false;
 
 // Privacy & Chat Settings State (Aufbewahrung pro Chat wird in D1 gespeichert)
 let typingTimeout = null;
@@ -2203,7 +2205,7 @@ function urlBase64ToUint8Array(base64String) {
 
 function registerServiceWorker() {
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js')
+    navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
       .then(reg => {
         swRegistration = reg;
         checkPushSubscriptionState();
@@ -2212,9 +2214,143 @@ function registerServiceWorker() {
   }
 }
 
+// --- PWA INSTALLATION (Home-Bildschirm / Desktop-App) ---
+
+function isIosDevice() {
+  return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+function isPwaStandalone() {
+  try {
+    return window.matchMedia('(display-mode: standalone)').matches ||
+      window.matchMedia('(display-mode: minimal-ui)').matches ||
+      window.matchMedia('(display-mode: window-controls-overlay)').matches ||
+      window.navigator.standalone === true;
+  } catch (e) {
+    return window.navigator.standalone === true;
+  }
+}
+
+function updatePwaInstallUI() {
+  const installed = isPwaStandalone() || pwaAppInstalled;
+  document.body.classList.toggle('pwa-standalone', installed);
+
+  const landingPanel = document.getElementById('pwa-install-panel');
+  if (landingPanel) landingPanel.classList.toggle('hidden', installed);
+
+  const menuInstallBtn = document.getElementById('install-app-btn');
+  if (menuInstallBtn) menuInstallBtn.classList.toggle('hidden', installed);
+
+  const titleEl = document.getElementById('pwa-install-btn-title');
+  const subtitleEl = document.getElementById('pwa-install-btn-subtitle');
+  if (titleEl) {
+    titleEl.textContent = isIosDevice() ? 'Zum Home-Bildschirm hinzufügen' : 'Als App installieren';
+  }
+  if (subtitleEl) {
+    subtitleEl.textContent = isIosDevice()
+      ? 'SQUALL mit eigenem Icon direkt vom Home-Bildschirm starten.'
+      : 'Auf dem Home-Bildschirm öffnen – im Vollbild, ohne Browser-Leiste.';
+  }
+}
+
+function closePwaInstallModal() {
+  const modal = document.getElementById('pwa-install-modal');
+  if (modal) modal.classList.add('hidden');
+}
+
+function openPwaInstallModal() {
+  const modal = document.getElementById('pwa-install-modal');
+  if (!modal) return;
+
+  const isIos = isIosDevice();
+  const isAndroid = /Android/i.test(navigator.userAgent);
+  const iosSteps = document.getElementById('pwa-steps-ios');
+  const androidSteps = document.getElementById('pwa-steps-android');
+  const desktopSteps = document.getElementById('pwa-steps-desktop');
+  if (iosSteps) iosSteps.classList.toggle('hidden', !isIos);
+  if (androidSteps) androidSteps.classList.toggle('hidden', isIos || !isAndroid);
+  if (desktopSteps) desktopSteps.classList.toggle('hidden', isIos || isAndroid);
+
+  modal.classList.remove('hidden');
+}
+
+async function handlePwaInstallClick() {
+  const sidebarDropdown = document.getElementById('sidebar-dropdown');
+  if (sidebarDropdown) sidebarDropdown.classList.add('hidden');
+
+  if (isPwaStandalone() || pwaAppInstalled) return;
+
+  if (deferredPwaInstallPrompt) {
+    const promptEvent = deferredPwaInstallPrompt;
+    deferredPwaInstallPrompt = null;
+    try {
+      promptEvent.prompt();
+      const choice = await promptEvent.userChoice;
+      if (choice && choice.outcome === 'accepted') {
+        showToast('SQUALL wird installiert…');
+      }
+    } catch (e) {
+      openPwaInstallModal();
+    }
+    updatePwaInstallUI();
+    return;
+  }
+
+  openPwaInstallModal();
+}
+
+function initPwaInstall() {
+  window.addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault();
+    deferredPwaInstallPrompt = event;
+    updatePwaInstallUI();
+  });
+
+  window.addEventListener('appinstalled', () => {
+    deferredPwaInstallPrompt = null;
+    pwaAppInstalled = true;
+    updatePwaInstallUI();
+    closePwaInstallModal();
+    showToast('SQUALL wurde auf diesem Gerät installiert.');
+  });
+
+  try {
+    const standaloneMedia = window.matchMedia('(display-mode: standalone)');
+    if (standaloneMedia && typeof standaloneMedia.addEventListener === 'function') {
+      standaloneMedia.addEventListener('change', updatePwaInstallUI);
+    }
+  } catch (e) {}
+
+  window.addEventListener('pageshow', updatePwaInstallUI);
+
+  const installLandingBtn = document.getElementById('pwa-install-btn');
+  if (installLandingBtn) installLandingBtn.addEventListener('click', handlePwaInstallClick);
+  const installMenuBtn = document.getElementById('install-app-btn');
+  if (installMenuBtn) installMenuBtn.addEventListener('click', handlePwaInstallClick);
+
+  ['close-pwa-install-modal-btn', 'pwa-install-modal-close-btn'].forEach((id) => {
+    const btn = document.getElementById(id);
+    if (btn) btn.addEventListener('click', closePwaInstallModal);
+  });
+
+  const installModal = document.getElementById('pwa-install-modal');
+  if (installModal) {
+    installModal.addEventListener('click', (event) => {
+      if (event.target === installModal) closePwaInstallModal();
+    });
+  }
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closePwaInstallModal();
+  });
+
+  updatePwaInstallUI();
+}
+
 function checkIosPwaNotice() {
-  const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
-  const isStandalone = ('standalone' in window.navigator) && window.navigator.standalone;
+  const isIos = isIosDevice();
+  const isStandalone = isPwaStandalone() || pwaAppInstalled;
   const noticeEl = document.getElementById('ios-pwa-notice');
   if (noticeEl) {
     if (isIos && !isStandalone) {
@@ -2357,6 +2493,7 @@ function renderGlobalBanner() {
 
 document.addEventListener('DOMContentLoaded', async () => {
   registerServiceWorker();
+  initPwaInstall();
   await checkBackendHealth();
   await fetchPublicSettings();
   loadChatDisplayPrefs();
@@ -3870,7 +4007,7 @@ async function refreshActiveContactProfile(contact) {
       const nameEl = document.getElementById('active-contact-name');
       if (nameEl) {
         const supportBadge = isSupportChat ? '<span class="badge-supporter">Support</span>' : '';
-        nameEl.innerHTML = `${escapeHtml(displayName)} ${supportBadge} ${getFounderBadgeHtml(contact.username || contact.nickname || '')}`;
+        nameEl.innerHTML = `<span class="contact-name-text">${escapeHtml(displayName)}</span> ${supportBadge} ${getFounderBadgeHtml(contact.username || contact.nickname || '')}`;
       }
       renderAvatarInto(document.getElementById('active-avatar'), contact.nickname || contact.display_name || contact.username || contact.number, isSupportChat ? null : contact.avatar_url, isSupportChat ? '<svg class="ui-icon"><use href="#i-shield"></use></svg>' : '');
       updateHeaderSecurityIndicator();
@@ -5253,7 +5390,7 @@ function selectGroup(group) {
   }
 
   document.getElementById('active-avatar').innerHTML = '<svg class="ui-icon"><use href="#i-users"></use></svg>';
-  document.getElementById('active-contact-name').textContent = `Gruppe: ${group.name}`;
+  document.getElementById('active-contact-name').innerHTML = `<span class="contact-name-text">${escapeHtml(`Gruppe: ${group.name}`)}</span>`;
   ['chat-options-contact-btn', 'chat-options-verify-btn'].forEach(id => {
     const btn = document.getElementById(id);
     if (btn) btn.classList.add('hidden');
@@ -6203,7 +6340,7 @@ function selectContact(contact) {
 
   const activeAvatar = document.getElementById('active-avatar');
   renderAvatarInto(activeAvatar, contact.nickname || contact.display_name || contact.username || contact.number, isSupportChat ? null : contact.avatar_url, isSupportChat ? '<svg class="ui-icon"><use href="#i-shield"></use></svg>' : '');
-  document.getElementById('active-contact-name').innerHTML = `${escapeHtml(displayName)} ${supportBadge} ${founderBadge}`;
+  document.getElementById('active-contact-name').innerHTML = `<span class="contact-name-text">${escapeHtml(displayName)}</span> ${supportBadge} ${founderBadge}`;
   updateHeaderSecurityIndicator();
   toggleAttachSheet(false);
 
