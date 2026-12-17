@@ -1068,49 +1068,59 @@
     </div>
   </div>
 
-  <!-- MODAL: E2EE AUDIO / VIDEO CALL OVERLAY -->
-  <div id="call-modal" class="modal-overlay call-overlay hidden">
-    <div class="glass-card call-card">
+  <!-- MODAL: E2EE AUDIO / VIDEO CALL OVERLAY (WhatsApp-Style) -->
+  <div id="call-modal" class="modal-overlay call-overlay hidden" role="dialog" aria-modal="true" aria-label="Verschlüsselter Anruf">
+    <div class="call-card">
 
       <!-- CALL SCREEN HEADER SECURITY BADGE -->
       <div class="call-header-bar">
         <div class="call-security-badge">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="12" r="3"/></svg>
-          <span>P2P E2EE ACTIVE</span>
+          <span>Ende-zu-Ende verschlüsselt</span>
         </div>
       </div>
 
       <!-- OUTGOING / RINGING STATE -->
       <div id="call-state-outgoing" class="call-state-box hidden">
-        <div class="call-avatar-pulse">
-          <div class="avatar avatar-lg" id="call-outgoing-avatar">?</div>
+        <div class="call-peer-stage">
+          <div class="call-avatar-pulse call-avatar-rings">
+            <div class="avatar avatar-xl" id="call-outgoing-avatar">?</div>
+          </div>
+          <h3 id="call-outgoing-name" class="call-peer-title">Rufe Kontakt an...</h3>
+          <p class="call-type-subtitle" id="call-outgoing-subtitle">Sprachanruf · Klingelt…</p>
         </div>
-        <h3 id="call-outgoing-name">Rufe Kontakt an...</h3>
-        <p class="call-type-subtitle" id="call-outgoing-subtitle">Verschlüsselter WebRTC Call</p>
-        <div class="call-actions-row">
-          <button id="cancel-outgoing-call-btn" class="btn style-danger-btn call-control-btn" title="Anruf Abbrechen">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-            <span>Abbrechen</span>
-          </button>
+        <div class="call-actions-row call-actions-bottom">
+          <div class="call-action-item">
+            <button id="cancel-outgoing-call-btn" class="btn call-round-btn call-decline-btn" type="button" title="Anruf abbrechen" aria-label="Anruf abbrechen">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+            </button>
+            <span class="call-control-label">Abbrechen</span>
+          </div>
         </div>
       </div>
 
       <!-- INCOMING CALL STATE -->
       <div id="call-state-incoming" class="call-state-box hidden">
-        <div class="call-avatar-pulse ringing-pulse">
-          <div class="avatar avatar-lg" id="call-incoming-avatar">?</div>
+        <div class="call-peer-stage">
+          <div class="call-avatar-pulse call-avatar-rings ringing-pulse">
+            <div class="avatar avatar-xl" id="call-incoming-avatar">?</div>
+          </div>
+          <h3 id="call-incoming-name" class="call-peer-title">Eingehender Anruf</h3>
+          <p class="call-type-subtitle" id="call-incoming-subtitle">Eingehender Sprachanruf…</p>
         </div>
-        <h3 id="call-incoming-name">Eingehender Anruf...</h3>
-        <p class="call-type-subtitle" id="call-incoming-subtitle">WebRTC Ende-zu-Ende Verschlüsselt</p>
-        <div class="call-actions-row">
-          <button id="accept-incoming-call-btn" class="btn primary-btn call-accept-btn" title="Anruf Annehmen">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
-            <span>Annehmen</span>
-          </button>
-          <button id="reject-incoming-call-btn" class="btn style-danger-btn call-reject-btn" title="Anruf Ablehnen">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-            <span>Ablehnen</span>
-          </button>
+        <div class="call-actions-row call-actions-bottom">
+          <div class="call-action-item">
+            <button id="reject-incoming-call-btn" class="btn call-round-btn call-decline-btn" type="button" title="Anruf ablehnen" aria-label="Anruf ablehnen">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+            </button>
+            <span class="call-control-label">Ablehnen</span>
+          </div>
+          <div class="call-action-item">
+            <button id="accept-incoming-call-btn" class="btn call-round-btn call-accept-btn" type="button" title="Anruf annehmen" aria-label="Anruf annehmen">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+            </button>
+            <span class="call-control-label">Annehmen</span>
+          </div>
         </div>
       </div>
 
@@ -1118,51 +1128,74 @@
       <div id="call-state-active" class="call-state-box hidden">
         <div class="video-viewport-container">
           <video id="remote-video" autoplay playsinline class="remote-video-feed"></video>
-          <video id="local-video" autoplay playsinline muted class="local-video-pip"></video>
+          <video id="local-video" autoplay playsinline muted class="local-video-pip hidden"></video>
 
           <div id="audio-call-fallback-avatar" class="audio-call-avatar-container hidden">
-            <div class="call-avatar-pulse">
+            <div class="call-avatar-pulse call-avatar-rings">
               <div class="avatar avatar-xl" id="active-call-avatar">?</div>
             </div>
-            <h4 id="active-call-peer-name">Anrufpartner</h4>
           </div>
-        </div>
 
-        <div class="call-active-bar">
-          <div style="display: flex; gap: 8px; align-items: center;">
-            <div class="call-timer-badge">
+          <div class="call-active-info">
+            <span id="active-call-type-label" class="call-active-type">Sprachanruf</span>
+            <h3 id="active-call-peer-name" class="call-active-name">Anrufpartner</h3>
+            <div class="call-active-status">
               <span class="call-pulse-dot"></span>
+              <span id="active-call-status-text">Verbunden</span>
               <span id="active-call-timer" class="font-mono">00:00</span>
             </div>
             <div id="voice-mask-status-badge" class="call-voice-mask-badge" title="Voice Masking Status">
               Voice Mask: AUS
             </div>
           </div>
+        </div>
 
+        <div class="call-active-bar">
           <div class="call-controls-group">
-            <button id="toggle-mute-mic-btn" class="icon-btn call-control-circle" title="Mikrofon Stummschalten / Aktivieren">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon-mic-on"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon-mic-off hidden"><line x1="1" y1="1" x2="23" y2="23"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6"/><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
-            </button>
-            <button id="toggle-camera-btn" class="icon-btn call-control-circle" title="Kamera An / Aus">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon-cam-on"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon-cam-off hidden"><path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2m3.56 0H14a2 2 0 0 1 2 2v4.56"/><path d="M23 7l-7 5 7 5V7z"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-            </button>
-            <button id="switch-camera-btn" class="icon-btn call-control-circle" title="Kamera Wechseln (Front/Back)">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0-4.42-3.58-8-8-8s-8 3.58-8 8c0 1.58.46 3.05 1.25 4.3L2 19l4.7-1.25C8.03 18.54 9.5 19 11 19c4.42 0 8-3.58 8-8z"/><path d="M8 10l4-4 4 4"/><path d="M12 6v8"/></svg>
-            </button>
-            <button id="toggle-voice-mask-btn" class="icon-btn call-control-circle" title="Voice Masking (Stimmverfremdung Ein/Aus)">
-              <svg class="ui-icon"><use href="#i-mask"></use></svg>
-            </button>
-            <button id="toggle-pip-call-btn" class="icon-btn call-control-circle" title="Picture-in-Picture (Schwebendes Videofenster)">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><rect x="11" y="9" width="9" height="6" rx="1" ry="1"/></svg>
-            </button>
-            <button id="toggle-fullscreen-call-btn" class="icon-btn call-control-circle" title="Vollbild Modus Toggle">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
-            </button>
-            <button id="end-call-btn" class="icon-btn call-hangup-btn" title="Auflegen">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-            </button>
+            <div class="call-action-item">
+              <button id="toggle-mute-mic-btn" class="icon-btn call-round-btn call-control-circle" type="button" title="Mikrofon stummschalten / aktivieren" aria-label="Mikrofon stummschalten">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon-mic-on"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon-mic-off hidden"><line x1="1" y1="1" x2="23" y2="23"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6"/><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+              </button>
+              <span class="call-control-label" id="toggle-mute-mic-label">Stumm</span>
+            </div>
+            <div class="call-action-item call-video-only">
+              <button id="toggle-camera-btn" class="icon-btn call-round-btn call-control-circle" type="button" title="Kamera an / aus" aria-label="Kamera umschalten">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon-cam-on"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon-cam-off hidden"><path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2m3.56 0H14a2 2 0 0 1 2 2v4.56"/><path d="M23 7l-7 5 7 5V7z"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+              </button>
+              <span class="call-control-label">Kamera</span>
+            </div>
+            <div class="call-action-item call-video-only">
+              <button id="switch-camera-btn" class="icon-btn call-round-btn call-control-circle" type="button" title="Kamera wechseln (Front / Back)" aria-label="Kamera wechseln">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0-4.42-3.58-8-8-8s-8 3.58-8 8c0 1.58.46 3.05 1.25 4.3L2 19l4.7-1.25C8.03 18.54 9.5 19 11 19c4.42 0 8-3.58 8-8z"/><path d="M8 10l4-4 4 4"/><path d="M12 6v8"/></svg>
+              </button>
+              <span class="call-control-label">Drehen</span>
+            </div>
+            <div class="call-action-item">
+              <button id="toggle-voice-mask-btn" class="icon-btn call-round-btn call-control-circle" type="button" title="Voice Masking (Stimmverfremdung an / aus)" aria-label="Stimmverfremdung umschalten">
+                <svg class="ui-icon"><use href="#i-mask"></use></svg>
+              </button>
+              <span class="call-control-label">Stimme</span>
+            </div>
+            <div class="call-action-item call-video-only">
+              <button id="toggle-pip-call-btn" class="icon-btn call-round-btn call-control-circle" type="button" title="Picture-in-Picture (schwebendes Videofenster)" aria-label="Bild-im-Bild">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><rect x="11" y="9" width="9" height="6" rx="1" ry="1"/></svg>
+              </button>
+              <span class="call-control-label">PiP</span>
+            </div>
+            <div class="call-action-item call-video-only">
+              <button id="toggle-fullscreen-call-btn" class="icon-btn call-round-btn call-control-circle" type="button" title="Vollbildmodus umschalten" aria-label="Vollbild">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+              </button>
+              <span class="call-control-label">Vollbild</span>
+            </div>
+            <div class="call-action-item">
+              <button id="end-call-btn" class="icon-btn call-round-btn call-hangup-btn" type="button" title="Auflegen" aria-label="Auflegen">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+              </button>
+              <span class="call-control-label">Auflegen</span>
+            </div>
           </div>
         </div>
       </div>

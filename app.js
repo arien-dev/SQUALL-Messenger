@@ -49,6 +49,7 @@ let chatSyncGeneration = 0;
 let contactHydrationInFlight = false;
 let lastChatListSignature = null;
 let deletedContactNumbers = new Set();
+let unreadCounts = {}; // Kontaktnummer -> Anzahl ungelesener Nachrichten (lokal)
 
 // Track processed message IDs to prevent duplicate handling from WebSocket & REST
 const processedMsgIds = new Set();
@@ -102,7 +103,13 @@ let activeCallPeerNumber = null;
 let isCallInitiator = false;
 let callTimerInterval = null;
 let callSeconds = 0;
-let ringtoneOscillator = null;
+let callWasActive = false;
+let ringtoneTimer = null;
+let activeCallId = null;
+let callPhase = 'idle'; // 'idle' | 'outgoing' | 'incoming' | 'active'
+let callTimeoutTimer = null;
+let pendingIceCandidates = [];
+let earlyIceCandidates = new Map();
 
 // Voice Masking State & Web Audio API Processing Nodes
 let isVoiceMaskActive = false;
@@ -117,6 +124,8 @@ const rtcConfig = {
     { urls: 'stun:stun1.l.google.com:19302' }
   ]
 };
+
+const CALL_RING_TIMEOUT_MS = 45000;
 
 function formatFileSize(bytes) {
   if (!bytes || bytes === 0) return '0 B';
@@ -509,8 +518,7 @@ function playSoundFeedback(type) {
 
 // --- CALL OVERLAY & WEBRTC SIGNALING LOGIC ---
 
-function playRingtoneSound(isIncoming = false) {
-  stopRingtoneSound();
+function playRingtoneBurst(isIncoming = false) {
   try {
     if (!audioContext) {
       audioContext = new (window.AudioContext || window.webkitAudioContext)();
@@ -518,34 +526,55 @@ function playRingtoneSound(isIncoming = false) {
     if (audioContext.state === 'suspended') {
       audioContext.resume();
     }
-    ringtoneOscillator = audioContext.createOscillator();
+    const osc = audioContext.createOscillator();
     const gain = audioContext.createGain();
-    ringtoneOscillator.connect(gain);
+    osc.connect(gain);
     gain.connect(audioContext.destination);
 
     const now = audioContext.currentTime;
-    gain.gain.setValueAtTime(0.12, now);
-
+    osc.type = 'sine';
     if (isIncoming) {
-      ringtoneOscillator.type = 'sine';
-      ringtoneOscillator.frequency.setValueAtTime(440, now);
-      ringtoneOscillator.frequency.setValueAtTime(880, now + 0.25);
+      osc.frequency.setValueAtTime(659.25, now);
+      osc.frequency.setValueAtTime(783.99, now + 0.22);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(0.16, now + 0.03);
+      gain.gain.setValueAtTime(0.16, now + 0.55);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.8);
+      osc.start(now);
+      osc.stop(now + 0.85);
     } else {
-      ringtoneOscillator.type = 'sine';
-      ringtoneOscillator.frequency.setValueAtTime(425, now);
+      osc.frequency.setValueAtTime(425, now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(0.1, now + 0.04);
+      gain.gain.setValueAtTime(0.1, now + 0.7);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.0);
+      osc.start(now);
+      osc.stop(now + 1.05);
     }
-    ringtoneOscillator.start();
   } catch (e) {}
 }
 
+function playRingtoneSound(isIncoming = false) {
+  stopRingtoneSound();
+  playRingtoneBurst(isIncoming);
+  ringtoneTimer = setInterval(() => {
+    if (callPhase === 'outgoing' || callPhase === 'incoming') playRingtoneBurst(isIncoming);
+  }, 2800);
+}
+
 function stopRingtoneSound() {
-  if (ringtoneOscillator) {
-    try {
-      ringtoneOscillator.stop();
-      ringtoneOscillator.disconnect();
-    } catch (e) {}
-    ringtoneOscillator = null;
+  if (ringtoneTimer) {
+    clearInterval(ringtoneTimer);
+    ringtoneTimer = null;
   }
+}
+
+function applyCallTypeClasses() {
+  const modal = document.getElementById('call-modal');
+  if (!modal) return;
+  const isVideo = currentCallType === 'video';
+  modal.classList.toggle('call-type-video', isVideo);
+  modal.classList.toggle('call-type-audio', !isVideo);
 }
 
 function showCallModal(state) {
@@ -555,14 +584,15 @@ function showCallModal(state) {
   const boxActive = document.getElementById('call-state-active');
 
   if (!modal) return;
+  applyCallTypeClasses();
   modal.classList.remove('hidden');
-  boxOutgoing.classList.add('hidden');
-  boxIncoming.classList.add('hidden');
-  boxActive.classList.add('hidden');
+  if (boxOutgoing) boxOutgoing.classList.add('hidden');
+  if (boxIncoming) boxIncoming.classList.add('hidden');
+  if (boxActive) boxActive.classList.add('hidden');
 
-  if (state === 'outgoing') boxOutgoing.classList.remove('hidden');
-  else if (state === 'incoming') boxIncoming.classList.remove('hidden');
-  else if (state === 'active') boxActive.classList.remove('hidden');
+  if (state === 'outgoing' && boxOutgoing) boxOutgoing.classList.remove('hidden');
+  else if (state === 'incoming' && boxIncoming) boxIncoming.classList.remove('hidden');
+  else if (state === 'active' && boxActive) boxActive.classList.remove('hidden');
 }
 
 function hideCallModal() {
@@ -572,8 +602,53 @@ function hideCallModal() {
     callTimerInterval = null;
   }
   callSeconds = 0;
+  ['call-state-outgoing', 'call-state-incoming', 'call-state-active'].forEach(id => {
+    const box = document.getElementById(id);
+    if (box) box.classList.add('hidden');
+  });
   const modal = document.getElementById('call-modal');
   if (modal) modal.classList.add('hidden');
+}
+
+function isCallModalOpen() {
+  const modal = document.getElementById('call-modal');
+  return !!(modal && !modal.classList.contains('hidden'));
+}
+
+function getCallPeerDisplayName(number) {
+  const contact = contacts.find(c => c.number === number);
+  return contact ? (contact.nickname || contact.number) : (number || 'Kontakt');
+}
+
+function generateCallId() {
+  try {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID();
+    }
+  } catch (e) {}
+  return `call-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function clearCallTimeout() {
+  if (callTimeoutTimer) {
+    clearTimeout(callTimeoutTimer);
+    callTimeoutTimer = null;
+  }
+}
+
+function startCallTimeout(phase) {
+  clearCallTimeout();
+  callTimeoutTimer = setTimeout(() => {
+    callTimeoutTimer = null;
+    if (callPhase !== phase) return;
+    if (phase === 'outgoing' && activeCallPeerNumber) {
+      showToast('Keine Antwort – Anruf wird beendet.');
+      hangUpCall();
+    } else if (phase === 'incoming' && activeCallPeerNumber) {
+      showToast('Verpasster Anruf.');
+      hangUpCall();
+    }
+  }, CALL_RING_TIMEOUT_MS);
 }
 
 async function startE2eeCall(type) {
@@ -587,52 +662,86 @@ async function startE2eeCall(type) {
     return;
   }
 
+  if (callPhase !== 'idle' || isCallModalOpen()) {
+    showToast("Es läuft bereits ein Anruf.", true);
+    return;
+  }
+
   if (activeGroup) {
     await startMeshGroupCall(type);
     return;
   }
 
-  currentCallType = type;
+  currentCallType = type === 'video' ? 'video' : 'audio';
   activeCallPeerNumber = activeContact.number;
+  activeCallId = generateCallId();
+  const callId = activeCallId;
   isCallInitiator = true;
+  callPhase = 'outgoing';
+  callWasActive = false;
+  pendingIceCandidates = [];
 
   const peerDisplayName = activeContact.nickname || activeContact.number;
-  document.getElementById('call-outgoing-name').textContent = `Rufe ${peerDisplayName} an...`;
-  document.getElementById('call-outgoing-subtitle').textContent = `Verschlüsselter WebRTC ${type === 'video' ? 'Video' : 'Audio'} Call`;
+  document.getElementById('call-outgoing-name').textContent = peerDisplayName;
+  document.getElementById('call-outgoing-subtitle').textContent = `${currentCallType === 'video' ? 'Videoanruf' : 'Sprachanruf'} · Klingelt…`;
   document.getElementById('call-outgoing-avatar').textContent = peerDisplayName.slice(0, 2).toUpperCase();
 
   showCallModal('outgoing');
   playRingtoneSound(false);
+  startCallTimeout('outgoing');
 
   try {
     const constraints = {
       audio: true,
-      video: type === 'video' ? { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" } : false
+      video: currentCallType === 'video' ? { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" } : false
     };
 
-    localMediaStream = await navigator.mediaDevices.getUserMedia(constraints);
+    const stream = await navigator.mediaDevices.getUserMedia(constraints);
+    // Wurde der Anruf während der Berechtigungsabfrage abgebrochen?
+    if (callId !== activeCallId || callPhase !== 'outgoing' || activeCallPeerNumber !== activeContact.number) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    localMediaStream = stream;
     setupRTCPeerConnection();
 
     const offer = await peerConnection.createOffer();
     await peerConnection.setLocalDescription(offer);
+    if (callId !== activeCallId || callPhase !== 'outgoing') return;
 
-    await sendCallSignal('call-offer', {
-      callType: type,
+    const offerSent = await sendCallSignal('call-offer', {
+      callType: currentCallType,
       sdp: offer
     });
+    if (!offerSent && callId === activeCallId && callPhase === 'outgoing') {
+      showToast('Anruf konnte nicht gesendet werden. Ist der Kontakt erreichbar?', true);
+      hangUpCall({ recordEvent: false });
+    }
   } catch (err) {
-    showToast(`Zugriff auf Mikrofon/Kamera fehlgeschlagen: ${err.message}`, true);
-    cleanupCallState();
+    if (callId === activeCallId && callPhase === 'outgoing') {
+      showToast(`Zugriff auf Mikrofon/Kamera fehlgeschlagen: ${err.message}`, true);
+      hangUpCall({ recordEvent: false });
+    }
   }
 }
 
 async function startMeshGroupCall(type) {
   if (!activeGroup) return;
-  currentCallType = type;
+  if (callPhase !== 'idle' || isCallModalOpen()) {
+    showToast("Es läuft bereits ein Anruf.", true);
+    return;
+  }
+  currentCallType = type === 'video' ? 'video' : 'audio';
+  activeCallPeerNumber = null;
+  activeCallId = generateCallId();
+  const callId = activeCallId;
   isCallInitiator = true;
+  callPhase = 'outgoing';
+  callWasActive = false;
+  pendingIceCandidates = [];
 
-  document.getElementById('call-outgoing-name').textContent = `Starte Gruppenanruf: ${activeGroup.name}`;
-  document.getElementById('call-outgoing-subtitle').textContent = `P2P WebRTC Full-Mesh (${activeGroup.members.length + 1} Teilnehmer)`;
+  document.getElementById('call-outgoing-name').textContent = activeGroup.name;
+  document.getElementById('call-outgoing-subtitle').textContent = `Gruppenanruf · ${activeGroup.members.length + 1} Teilnehmer`;
   document.getElementById('call-outgoing-avatar').textContent = 'GR';
 
   showCallModal('outgoing');
@@ -641,28 +750,39 @@ async function startMeshGroupCall(type) {
   try {
     const constraints = {
       audio: true,
-      video: type === 'video' ? { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" } : false
+      video: currentCallType === 'video' ? { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" } : false
     };
 
-    localMediaStream = await navigator.mediaDevices.getUserMedia(constraints);
+    const stream = await navigator.mediaDevices.getUserMedia(constraints);
+    if (callId !== activeCallId || callPhase !== 'outgoing' || !activeGroup) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    localMediaStream = stream;
 
     for (const memberNumber of activeGroup.members) {
+      if (callId !== activeCallId || !activeGroup) return;
       const pc = setupMeshPeerConnection(memberNumber);
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
 
       await sendDirectCallSignal('call-offer', memberNumber, {
-        callType: type,
-        groupId: activeGroup.id,
+        callType: currentCallType,
+        groupId: activeGroup ? activeGroup.id : null,
+        groupName: activeGroup ? activeGroup.name : null,
         sdp: offer
       });
     }
+    if (callId !== activeCallId) return;
 
+    callPhase = 'active';
     startActiveCallUI();
     updateMeshVideoGridUI();
   } catch (err) {
-    showToast(`Fehler beim Starten des Gruppenanrufs: ${err.message}`, true);
-    cleanupCallState();
+    if (callId === activeCallId) {
+      showToast(`Fehler beim Starten des Gruppenanrufs: ${err.message}`, true);
+      hangUpCall({ recordEvent: false });
+    }
   }
 }
 
@@ -706,35 +826,7 @@ function setupMeshPeerConnection(memberNumber) {
 }
 
 async function sendDirectCallSignal(event, recipientNumber, payloadData) {
-  const myNumber = document.getElementById('send-as-select').value || currentUser.main_number;
-  const signalPayload = JSON.stringify({
-    type: 'call-signal',
-    event: event,
-    sender: myNumber,
-    recipient: recipientNumber,
-    data: payloadData
-  });
-
-  let contact = contacts.find(c => c.number === recipientNumber);
-  if (!contact) {
-    try { contact = await addOrResolveContact(recipientNumber); } catch(e) {}
-  }
-  if (!contact || !contact.sharedKey) return;
-
-  const encryptedPayload = await encryptPayload(signalPayload, contact.sharedKey);
-
-  fetch('/api/messages', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {})
-    },
-    body: JSON.stringify({
-      sender_number: myNumber,
-      recipient_number: recipientNumber,
-      encrypted_payload: encryptedPayload
-    })
-  }).catch(() => {});
+  return sendCallSignalTo(recipientNumber, activeCallId, event, payloadData);
 }
 
 function updateMeshVideoGridUI() {
@@ -802,7 +894,8 @@ function setupRTCPeerConnection() {
     try { peerConnection.close(); } catch(e) {}
   }
 
-  peerConnection = new RTCPeerConnection(rtcConfig);
+  const pc = new RTCPeerConnection(rtcConfig);
+  peerConnection = pc;
   remoteMediaStream = new MediaStream();
 
   const remoteVideo = document.getElementById('remote-video');
@@ -823,10 +916,10 @@ function setupRTCPeerConnection() {
 
     const audioTrack = (isVoiceMaskActive && maskedAudioTrack) ? maskedAudioTrack : localMediaStream.getAudioTracks()[0];
     if (audioTrack) {
-      peerConnection.addTrack(audioTrack, localMediaStream);
+      pc.addTrack(audioTrack, localMediaStream);
     }
     localMediaStream.getVideoTracks().forEach(track => {
-      peerConnection.addTrack(track, localMediaStream);
+      pc.addTrack(track, localMediaStream);
     });
   }
 
@@ -836,94 +929,228 @@ function setupRTCPeerConnection() {
     if (fallbackAvatar) fallbackAvatar.classList.add('hidden');
   }
 
-  peerConnection.ontrack = (event) => {
-    event.streams[0].getTracks().forEach(track => {
-      remoteMediaStream.addTrack(track);
-    });
+  pc.ontrack = (event) => {
+    if (event.streams && event.streams[0]) {
+      event.streams[0].getTracks().forEach(track => {
+        remoteMediaStream.addTrack(track);
+      });
+    } else if (event.track) {
+      remoteMediaStream.addTrack(event.track);
+    }
   };
 
-  peerConnection.onicecandidate = (event) => {
+  pc.onicecandidate = (event) => {
     if (event.candidate && activeCallPeerNumber) {
       sendCallSignal('call-ice-candidate', { candidate: event.candidate });
     }
   };
 
-  peerConnection.oniceconnectionstatechange = () => {
-    if (peerConnection) {
-      if (peerConnection.iceConnectionState === 'disconnected' || peerConnection.iceConnectionState === 'failed' || peerConnection.iceConnectionState === 'closed') {
-        cleanupCallState();
-      }
+  pc.oniceconnectionstatechange = () => {
+    if (peerConnection !== pc) return;
+    if (pc.iceConnectionState === 'failed' && callPhase === 'active') {
+      showToast('Verbindung verloren – Anruf wird beendet.', true);
+      hangUpCall({ reason: 'connection_failed' });
     }
   };
 }
 
-async function sendCallSignal(event, payloadData) {
-  if (!activeCallPeerNumber) return;
-  const myNumber = document.getElementById('send-as-select').value || currentUser.main_number;
+async function sendCallSignalTo(peerNumber, callId, event, payloadData) {
+  if (!peerNumber || !currentUser) return false;
+  // Token früh sichern: Beim Logout wird die Session geleert, während das Signal noch verschlüsselt wird.
+  const authToken = accessToken;
+  const senderSelect = document.getElementById('send-as-select');
+  const myNumber = (senderSelect && senderSelect.value) || currentUser.main_number;
+
+  let contact = contacts.find(c => c.number === peerNumber);
+  if (!contact || !contact.sharedKey) {
+    try {
+      contact = await addOrResolveContact(peerNumber, { silent: true });
+    } catch (e) {
+      contact = null;
+    }
+  }
+  if (!contact || !contact.sharedKey) {
+    console.warn('Call-Signal: Kein Verschlüsselungsschlüssel für', peerNumber);
+    return false;
+  }
+
+  const data = { ...(payloadData || {}) };
+  if (callId) data.callId = callId;
   const signalPayload = JSON.stringify({
     type: 'call-signal',
-    event: event,
+    event,
     sender: myNumber,
-    recipient: activeCallPeerNumber,
-    data: payloadData
+    recipient: peerNumber,
+    data
   });
 
-  const contact = contacts.find(c => c.number === activeCallPeerNumber);
-  if (!contact) return;
+  try {
+    const encryptedPayload = await encryptPayload(signalPayload, contact.sharedKey);
+    const res = await fetch('/api/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {})
+      },
+      body: JSON.stringify({
+        sender_number: myNumber,
+        recipient_number: peerNumber,
+        encrypted_payload: encryptedPayload
+      }),
+      // Signal auch bei schnellem Tab-Wechsel / Schließen noch abschicken.
+      keepalive: true
+    });
+    return !!res.ok;
+  } catch (err) {
+    console.warn('Call-Signal konnte nicht gesendet werden:', err);
+    return false;
+  }
+}
 
-  const encryptedPayload = await encryptPayload(signalPayload, contact.sharedKey);
+async function sendCallSignal(event, payloadData) {
+  if (!activeCallPeerNumber) return false;
+  return sendCallSignalTo(activeCallPeerNumber, activeCallId, event, payloadData);
+}
 
-  fetch('/api/messages', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {})
-    },
-    body: JSON.stringify({
-      sender_number: myNumber,
-      recipient_number: activeCallPeerNumber,
-      encrypted_payload: encryptedPayload
-    })
-  }).catch(() => {});
+async function flushPendingIceCandidates() {
+  if (!peerConnection) return;
+  while (pendingIceCandidates.length) {
+    const candidate = pendingIceCandidates.shift();
+    try {
+      await peerConnection.addIceCandidate(new RTCIceCandidate(candidate));
+    } catch (e) {
+      console.warn('ICE-Kandidat konnte nicht übernommen werden.');
+    }
+  }
+}
+
+function isSignalForCurrentCall(senderNumber, signalCallId) {
+  // Primär über die eindeutige Call-ID zuordnen (funktioniert auch, wenn Absender
+  // und Empfänger über unterschiedliche Haupt-/Burner-Nummern senden).
+  if (signalCallId || activeCallId) {
+    return !!(signalCallId && activeCallId && signalCallId === activeCallId);
+  }
+  return activeCallPeerNumber === senderNumber;
 }
 
 async function handleIncomingCallSignal(signal) {
-  const { event, sender, data } = signal;
+  if (!signal || typeof signal !== 'object') return;
+  const { event, sender } = signal;
+  const signalData = (signal.data && typeof signal.data === 'object') ? signal.data : {};
+  const signalCallId = signalData.callId || null;
+  const senderNumber = String(sender || '');
+  if (!event || !senderNumber) return;
 
   if (event === 'call-offer') {
-    if (peerConnection && peerConnection.signalingState !== 'closed') {
+    if (!signalData.sdp) return;
+    // Doppelt zugestelltes Offer desselben Anrufs ignorieren.
+    if (activeCallPeerNumber === senderNumber && signalCallId && activeCallId === signalCallId) return;
+    if (callPhase !== 'idle' || isCallModalOpen() || (peerConnection && peerConnection.signalingState !== 'closed')) {
+      // Gegenüber ist bereits in einem Gespräch → automatisch "besetzt" melden.
+      sendCallSignalTo(senderNumber, signalCallId, 'call-end', { reason: 'busy' });
       return;
     }
 
-    activeCallPeerNumber = sender;
-    currentCallType = data.callType || 'audio';
+    currentCallType = signalData.callType === 'video' ? 'video' : 'audio';
+    activeCallPeerNumber = senderNumber;
+    activeCallId = signalCallId || generateCallId();
     isCallInitiator = false;
+    callPhase = 'incoming';
+    callWasActive = false;
+    pendingIceCandidates = [];
+    // ICE-Kandidaten, die vor dem Offer eingetroffen sind, für diesen Anruf übernehmen.
+    const earlyIce = earlyIceCandidates.get(activeCallId);
+    if (earlyIce) {
+      pendingIceCandidates.push(...earlyIce.items);
+      earlyIceCandidates.delete(activeCallId);
+    }
 
-    const contact = contacts.find(c => c.number === sender);
-    const displayName = contact ? (contact.nickname || contact.number) : sender;
+    const displayName = getCallPeerDisplayName(senderNumber);
+    const nameEl = document.getElementById('call-incoming-name');
+    const subtitleEl = document.getElementById('call-incoming-subtitle');
+    const avatarEl = document.getElementById('call-incoming-avatar');
+    if (nameEl) nameEl.textContent = displayName;
+    if (subtitleEl) subtitleEl.textContent = `Eingehender ${currentCallType === 'video' ? 'Videoanruf' : 'Sprachanruf'}…`;
+    if (avatarEl) avatarEl.textContent = displayName.slice(0, 2).toUpperCase();
 
-    document.getElementById('call-incoming-name').textContent = `Eingehender ${currentCallType === 'video' ? 'Video' : 'Audio'}-Anruf`;
-    document.getElementById('call-incoming-subtitle').textContent = `Von: ${displayName} (E2EE Verschlüsselt)`;
-    document.getElementById('call-incoming-avatar').textContent = displayName.slice(0, 2).toUpperCase();
-
+    window._pendingCallOffer = signalData.sdp;
     showCallModal('incoming');
     playRingtoneSound(true);
-
-    window._pendingCallOffer = data.sdp;
+    startCallTimeout('incoming');
   } else if (event === 'call-answer') {
-    if (isCallInitiator && peerConnection) {
-      stopRingtoneSound();
-      await peerConnection.setRemoteDescription(new RTCSessionDescription(data.sdp));
+    if (!isCallInitiator || !peerConnection) return;
+    if (!isSignalForCurrentCall(senderNumber, signalCallId)) return;
+    if (!signalData.sdp) return;
+    clearCallTimeout();
+    stopRingtoneSound();
+    try {
+      if (!peerConnection.currentRemoteDescription) {
+        await peerConnection.setRemoteDescription(new RTCSessionDescription(signalData.sdp));
+      }
+      await flushPendingIceCandidates();
+      callPhase = 'active';
       startActiveCallUI();
+    } catch (err) {
+      showToast(`Anruf konnte nicht verbunden werden: ${err.message}`, true);
+      hangUpCall({ reason: 'answer_failed' });
     }
   } else if (event === 'call-ice-candidate') {
-    if (peerConnection && data.candidate) {
-      try {
-        await peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
-      } catch (e) {}
+    if (!signalData.candidate) return;
+    if (!activeCallId) {
+      // Kandidat kam vor dem Offer an: pro Call-ID zwischenspeichern (begrenzt).
+      if (signalCallId) {
+        let entry = earlyIceCandidates.get(signalCallId);
+        if (!entry) {
+          if (earlyIceCandidates.size >= 10) {
+            const oldestKey = earlyIceCandidates.keys().next().value;
+            earlyIceCandidates.delete(oldestKey);
+          }
+          entry = { ts: Date.now(), items: [] };
+          earlyIceCandidates.set(signalCallId, entry);
+        }
+        if (entry.items.length < 100) entry.items.push(signalData.candidate);
+      }
+      return;
+    }
+    if (!isSignalForCurrentCall(senderNumber, signalCallId)) return;
+    if (!peerConnection) {
+      // Klingelt noch: Kandidat aufheben und nach dem Annehmen anwenden.
+      if (pendingIceCandidates.length < 100) pendingIceCandidates.push(signalData.candidate);
+      return;
+    }
+    try {
+      await peerConnection.addIceCandidate(new RTCIceCandidate(signalData.candidate));
+    } catch (e) {
+      // Kandidat kam vor der Remote-Beschreibung an → nach dem Setzen nachziehen.
+      if (pendingIceCandidates.length < 100) pendingIceCandidates.push(signalData.candidate);
     }
   } else if (event === 'call-end') {
-    showToast("Anruf beendet.");
+    // Nur ein Auflege-Signal zum aktuellen Anruf beendet unseren Anruf (keine Alt-Signale).
+    if (!activeCallId && !activeCallPeerNumber) return;
+    if (!isSignalForCurrentCall(senderNumber, signalCallId)) return;
+    // Gruppenanruf: Wenn ein Teilnehmer auflegt, nur ihn aus dem Mesh entfernen.
+    if (activeGroup && !activeCallPeerNumber) {
+      const memberPc = meshPeerConnections.get(senderNumber);
+      if (memberPc) {
+        try { memberPc.close(); } catch (e) {}
+        meshPeerConnections.delete(senderNumber);
+      }
+      const memberStream = meshRemoteStreams.get(senderNumber);
+      if (memberStream) {
+        memberStream.getTracks().forEach(track => track.stop());
+        meshRemoteStreams.delete(senderNumber);
+      }
+      updateMeshVideoGridUI();
+      return;
+    }
+    const reason = signalData.reason;
+    if (reason === 'busy') {
+      showToast(`${getCallPeerDisplayName(senderNumber)} ist gerade in einem anderen Gespräch.`, true);
+    } else if (reason === 'declined') {
+      showToast('Anruf abgelehnt.');
+    } else {
+      showToast('Anruf beendet.');
+    }
     cleanupCallState();
   }
 }
@@ -931,9 +1158,11 @@ async function handleIncomingCallSignal(signal) {
 async function acceptIncomingCall() {
   stopRingtoneSound();
   if (!activeCallPeerNumber || !window._pendingCallOffer) {
-    cleanupCallState();
+    cleanupCallState({ recordEvent: false });
     return;
   }
+  const peerNumber = activeCallPeerNumber;
+  const callId = activeCallId;
 
   try {
     const constraints = {
@@ -941,44 +1170,129 @@ async function acceptIncomingCall() {
       video: currentCallType === 'video' ? { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" } : false
     };
 
-    localMediaStream = await navigator.mediaDevices.getUserMedia(constraints);
+    const stream = await navigator.mediaDevices.getUserMedia(constraints);
+    if (peerNumber !== activeCallPeerNumber || callId !== activeCallId || callPhase !== 'incoming') {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    localMediaStream = stream;
     setupRTCPeerConnection();
 
     await peerConnection.setRemoteDescription(new RTCSessionDescription(window._pendingCallOffer));
     window._pendingCallOffer = null;
+    if (peerNumber !== activeCallPeerNumber || callId !== activeCallId || !peerConnection) return;
+    await flushPendingIceCandidates();
 
     const answer = await peerConnection.createAnswer();
     await peerConnection.setLocalDescription(answer);
+    if (peerNumber !== activeCallPeerNumber || callId !== activeCallId || !peerConnection) return;
 
-    await sendCallSignal('call-answer', { sdp: answer });
+    const answerSent = await sendCallSignal('call-answer', { sdp: answer });
+    if (peerNumber !== activeCallPeerNumber || callId !== activeCallId) return;
+    if (!answerSent) {
+      showToast('Anruf konnte nicht verbunden werden.', true);
+      hangUpCall({ reason: 'answer_failed' });
+      return;
+    }
+    callPhase = 'active';
+    clearCallTimeout();
     startActiveCallUI();
   } catch (err) {
-    showToast(`Fehler beim Annehmen des Anrufs: ${err.message}`, true);
-    rejectIncomingCall();
+    if (peerNumber === activeCallPeerNumber && callId === activeCallId) {
+      showToast(`Fehler beim Annehmen des Anrufs: ${err.message}`, true);
+      hangUpCall();
+    }
   }
 }
 
+// Beendet den aktuellen Anruf lokal und informiert das Gegenüber über "call-end".
+function hangUpCall(options = {}) {
+  const peerNumber = activeCallPeerNumber;
+  const callId = activeCallId;
+  const phase = callPhase;
+  const reason = options.reason || (phase === 'incoming' ? 'declined' : (phase === 'active' ? 'hangup' : 'cancelled'));
+
+  if (peerNumber) {
+    // Wichtig: explizite Nummer + Call-ID übergeben, da cleanupCallState den Zustand sofort leert.
+    sendCallSignalTo(peerNumber, callId, 'call-end', { reason });
+  } else if (activeGroup && (phase === 'outgoing' || phase === 'active')) {
+    // Gruppenanruf: alle Mesh-Teilnehmer über das Ende informieren.
+    const notified = new Set();
+    meshPeerConnections.forEach((pc, memberNumber) => {
+      notified.add(memberNumber);
+      sendCallSignalTo(memberNumber, callId, 'call-end', { reason });
+    });
+    (activeGroup.members || []).forEach(memberNumber => {
+      if (!notified.has(memberNumber)) {
+        sendCallSignalTo(memberNumber, callId, 'call-end', { reason });
+      }
+    });
+  }
+  cleanupCallState(options);
+}
+
+// Kompatibilitäts-Alias für die bestehenden Button-Listener.
 function rejectIncomingCall() {
-  sendCallSignal('call-end', {});
-  cleanupCallState();
+  hangUpCall({ skipMissedUnread: true });
+}
+
+function resetCallControlIndicators() {
+  const muteBtn = document.getElementById('toggle-mute-mic-btn');
+  if (muteBtn) {
+    muteBtn.classList.remove('off');
+    const iconOn = muteBtn.querySelector('.icon-mic-on');
+    const iconOff = muteBtn.querySelector('.icon-mic-off');
+    if (iconOn) iconOn.classList.remove('hidden');
+    if (iconOff) iconOff.classList.add('hidden');
+  }
+  const muteLabel = document.getElementById('toggle-mute-mic-label');
+  if (muteLabel) muteLabel.textContent = 'Stumm';
+  const camBtn = document.getElementById('toggle-camera-btn');
+  if (camBtn) {
+    camBtn.classList.remove('off');
+    const camOn = camBtn.querySelector('.icon-cam-on');
+    const camOff = camBtn.querySelector('.icon-cam-off');
+    if (camOn) camOn.classList.remove('hidden');
+    if (camOff) camOff.classList.add('hidden');
+  }
 }
 
 function startActiveCallUI() {
+  clearCallTimeout();
   stopRingtoneSound();
+  callWasActive = true;
   showCallModal('active');
+  resetCallControlIndicators();
 
-  const contact = contacts.find(c => c.number === activeCallPeerNumber);
-  const peerDisplayName = contact ? (contact.nickname || contact.number) : activeCallPeerNumber;
+  const isGroupCall = !activeCallPeerNumber && !!activeGroup;
+  let peerDisplayName = 'Anrufpartner';
+  let avatarInitials = 'AN';
+  if (isGroupCall) {
+    peerDisplayName = activeGroup.name || 'Gruppe';
+    avatarInitials = 'GR';
+  } else if (activeCallPeerNumber) {
+    peerDisplayName = getCallPeerDisplayName(activeCallPeerNumber);
+    avatarInitials = peerDisplayName.slice(0, 2).toUpperCase();
+  }
+
   const activePeerNameEl = document.getElementById('active-call-peer-name');
   const activeAvatarEl = document.getElementById('active-call-avatar');
-
-  if (activePeerNameEl) activePeerNameEl.textContent = peerDisplayName || 'Anrufpartner';
-  if (activeAvatarEl) activeAvatarEl.textContent = (peerDisplayName || 'An').slice(0, 2).toUpperCase();
-
-  callSeconds = 0;
+  const typeLabelEl = document.getElementById('active-call-type-label');
+  const statusTextEl = document.getElementById('active-call-status-text');
   const timerEl = document.getElementById('active-call-timer');
+
+  if (activePeerNameEl) activePeerNameEl.textContent = peerDisplayName;
+  if (activeAvatarEl) activeAvatarEl.textContent = avatarInitials;
+  if (typeLabelEl) typeLabelEl.textContent = isGroupCall ? 'Gruppenanruf' : (currentCallType === 'video' ? 'Videoanruf' : 'Sprachanruf');
+  if (statusTextEl) statusTextEl.textContent = 'Verbunden';
   if (timerEl) timerEl.textContent = '00:00';
 
+  const fallbackAvatar = document.getElementById('audio-call-fallback-avatar');
+  if (fallbackAvatar) fallbackAvatar.classList.toggle('hidden', currentCallType === 'video');
+  const localVideo = document.getElementById('local-video');
+  if (localVideo && currentCallType !== 'video') localVideo.classList.add('hidden');
+
+  callSeconds = 0;
   if (callTimerInterval) clearInterval(callTimerInterval);
   callTimerInterval = setInterval(() => {
     callSeconds++;
@@ -1098,31 +1412,52 @@ function cleanupVoiceMasking() {
   }
 }
 
-function cleanupCallState() {
+function cleanupCallState(options = {}) {
   cleanupVoiceMasking();
   stopRingtoneSound();
+  clearCallTimeout();
 
-  if (activeCallPeerNumber) {
-    const duration = callSeconds || 0;
+  const peerNumber = activeCallPeerNumber;
+  const wasInitiator = isCallInitiator;
+  const wasActive = callWasActive;
+  const callType = currentCallType || 'audio';
+  const duration = callSeconds || 0;
+  const recordEvent = options.recordEvent !== false;
+
+  if (peerNumber && recordEvent) {
+    const isActiveChat = !!(activeContact && activeContact.number === peerNumber);
     const callEventObj = {
       id: generate8DigitId(),
-      type: isCallInitiator ? 'own' : 'peer',
-      sender_number: isCallInitiator ? (currentUser ? currentUser.main_number : 'own') : activeCallPeerNumber,
-      recipient_number: isCallInitiator ? activeCallPeerNumber : (currentUser ? currentUser.main_number : 'me'),
+      type: wasInitiator ? 'own' : 'other',
+      sender_number: wasInitiator ? (currentUser ? currentUser.main_number : 'own') : peerNumber,
+      recipient_number: wasInitiator ? peerNumber : (currentUser ? currentUser.main_number : 'me'),
       timestamp: Date.now(),
       text: JSON.stringify({
         type: 'call_event',
-        call_type: currentCallType || 'audio',
-        event: duration > 0 ? 'ended' : 'missed',
-        duration: duration
+        call_type: callType,
+        event: wasActive ? 'ended' : 'missed',
+        duration: wasActive ? duration : 0
       })
     };
-    saveChatMessage(activeCallPeerNumber, callEventObj);
-    if (activeContact && activeContact.number === activeCallPeerNumber) {
+    saveChatMessage(peerNumber, callEventObj);
+    if (isActiveChat && document.getElementById('messages-container')) {
       appendMessageUI(callEventObj, true);
     }
+    // Verpasste eingehende Anrufe erzeugen einen Ungelesen-Badge (außer man lehnt selbst ab).
+    if (!wasInitiator && !wasActive && !isActiveChat && !options.skipMissedUnread) {
+      incrementUnreadFor(peerNumber);
+    }
+    renderContacts();
   }
+
   activeCallPeerNumber = null;
+  activeCallId = null;
+  callPhase = 'idle';
+  callWasActive = false;
+  pendingIceCandidates = [];
+  earlyIceCandidates.clear();
+  isCallInitiator = false;
+  window._pendingCallOffer = null;
 
   if (callTimerInterval) {
     clearInterval(callTimerInterval);
@@ -1162,18 +1497,22 @@ function cleanupCallState() {
 
   const remoteVideo = document.getElementById('remote-video');
   const localVideo = document.getElementById('local-video');
+  const fallbackAvatar = document.getElementById('audio-call-fallback-avatar');
   if (remoteVideo) {
     remoteVideo.srcObject = null;
     remoteVideo.classList.remove('hidden');
   }
   if (localVideo) {
     localVideo.srcObject = null;
-    localVideo.classList.remove('hidden');
+    localVideo.classList.add('hidden');
   }
+  if (fallbackAvatar) fallbackAvatar.classList.add('hidden');
 
-  activeCallPeerNumber = null;
-  isCallInitiator = false;
-  window._pendingCallOffer = null;
+  resetCallControlIndicators();
+  const modal = document.getElementById('call-modal');
+  if (modal) {
+    modal.classList.remove('call-type-video', 'call-type-audio');
+  }
 
   hideCallModal();
 }
@@ -1975,6 +2314,14 @@ async function saveSessionData() {
 }
 
 function clearSessionData() {
+  // Laufenden Anruf sauber beenden, bevor Session und Schlüssel geleert werden.
+  if (callPhase !== 'idle' || activeCallPeerNumber || isCallModalOpen()) {
+    try {
+      hangUpCall({ recordEvent: false });
+    } catch (e) {
+      cleanupCallState({ recordEvent: false });
+    }
+  }
   sessionStorage.clear();
   currentUser = null;
   userProfile = null;
@@ -2019,6 +2366,7 @@ function clearSessionData() {
   chatSyncBaseline = {};
   lastChatListSignature = null;
   deletedContactNumbers = new Set();
+  unreadCounts = {};
   chatMetaCache = {};
   contactMetaCache = {};
   chatOverviewCache = [];
@@ -2402,6 +2750,8 @@ function setupEventListeners() {
             iconOn.classList.toggle('hidden', !audioTrack.enabled);
             iconOff.classList.toggle('hidden', audioTrack.enabled);
           }
+          const muteLabel = document.getElementById('toggle-mute-mic-label');
+          if (muteLabel) muteLabel.textContent = audioTrack.enabled ? 'Stumm' : 'Ton an';
         }
       }
     });
@@ -3322,6 +3672,7 @@ async function initMainChatUI() {
   await fetchMyBurnerNumbers();
   updateSenderDropdown();
   loadDeletedContactMarkers();
+  loadUnreadCounts();
   await loadContactsFromApi();
   loadGroupsFromStorage();
   connectRealtimeWebSocket();
@@ -4033,8 +4384,101 @@ async function deleteContactFromApi(contactNumber) {
   }
 }
 
+function getUnreadStorageKey() {
+  return currentUser ? `aegis_unread_${currentUser.id}` : null;
+}
+
+function loadUnreadCounts() {
+  unreadCounts = {};
+  const key = getUnreadStorageKey();
+  if (!key) return;
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) || '{}');
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      Object.keys(parsed).forEach(num => {
+        const count = Number(parsed[num]);
+        if (count > 0) unreadCounts[num] = Math.floor(count);
+      });
+    }
+  } catch (e) {}
+}
+
+function saveUnreadCounts() {
+  const key = getUnreadStorageKey();
+  if (!key) return;
+  try { localStorage.setItem(key, JSON.stringify(unreadCounts)); } catch (e) {}
+}
+
+function clearUnreadFor(number) {
+  if (!number) return;
+  if (unreadCounts[number]) {
+    delete unreadCounts[number];
+    saveUnreadCounts();
+  }
+}
+
+function incrementUnreadFor(number) {
+  if (!number) return;
+  unreadCounts[number] = (unreadCounts[number] || 0) + 1;
+  saveUnreadCounts();
+}
+
+function getChatOverviewForPeer(number) {
+  return chatOverviewCache.find(c => c && c.peer && String(c.peer.main_number) === String(number)) || null;
+}
+
+function formatSidebarTime(timestamp) {
+  if (!timestamp) return '';
+  const date = new Date(timestamp);
+  if (isNaN(date.getTime())) return '';
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const dayMs = 24 * 60 * 60 * 1000;
+  if (date.getTime() >= startOfToday) {
+    return date.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+  }
+  if (date.getTime() >= startOfToday - dayMs) return 'Gestern';
+  if (now.getTime() - date.getTime() < 6 * dayMs) {
+    return date.toLocaleDateString('de-DE', { weekday: 'short' }).replace('.', '');
+  }
+  return date.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' });
+}
+
+function getMessagePreviewText(msg) {
+  if (!msg) return '';
+  if (msg.decryptError) return 'Nachricht konnte nicht entschlüsselt werden';
+  if (msg.viewOnce) return 'Einmal-Nachricht';
+  const raw = typeof msg.text === 'string' ? msg.text.trim() : '';
+  if (raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.type === 'call_event') {
+        return parsed.call_type === 'video' ? 'Videoanruf' : 'Sprachanruf';
+      }
+      if (parsed && parsed.type === 'voice') return 'Sprachnachricht';
+      if (parsed && parsed.type === 'file') {
+        return parsed.mime_type && parsed.mime_type.startsWith('image/') ? 'Foto' : (parsed.file_name || 'Datei');
+      }
+      if (parsed && parsed.text) return parsed.text;
+      if (parsed && parsed.message) return parsed.message;
+      return 'Nachricht';
+    } catch (e) {}
+  }
+  return raw || 'Nachricht';
+}
+
+function applyContactSearchFilter() {
+  const input = document.getElementById('sidebar-search-input');
+  const query = input ? input.value.toLowerCase().trim() : '';
+  if (!query) return;
+  document.querySelectorAll('#contacts-list .contact-item').forEach(item => {
+    item.style.display = item.textContent.toLowerCase().includes(query) ? '' : 'none';
+  });
+}
+
 function renderContacts() {
   const list = document.getElementById('contacts-list');
+  if (!list) return;
   list.innerHTML = '';
 
   if (contacts.length === 0) {
@@ -4044,27 +4488,45 @@ function renderContacts() {
 
   contacts.forEach(c => {
     const li = document.createElement('li');
-    li.className = `contact-item ${activeContact && activeContact.number === c.number ? 'active' : ''}`;
+    const isActive = !!(activeContact && activeContact.number === c.number);
+    const unread = unreadCounts[c.number] || 0;
+    li.className = `contact-item ${isActive ? 'active' : ''}${unread > 0 && !isActive ? ' has-unread' : ''}`;
     const displayName = c.nickname ? escapeHtml(c.nickname) : c.number;
     const tag = c.isBurner ? '<span class="contact-type-tag">Burner</span>' : (c.isSupport ? '<span class="contact-type-tag">Support</span>' : '');
     const founderBadge = getFounderBadgeHtml(c.username || c.nickname || '');
     const history = getChatHistory(c.number);
     const lastMsg = history.length ? history[history.length - 1] : null;
-    let preview = lastMsg && lastMsg.text ? String(lastMsg.text).replace(/\s+/g, ' ').trim() : `ID: ${c.number}`;
-    if (preview.startsWith('{')) preview = 'Nachricht';
-    if (preview.length > 46) preview = preview.slice(0, 46) + '…';
+    const overview = getChatOverviewForPeer(c.number);
+    const lastTs = lastMsg && lastMsg.timestamp
+      ? lastMsg.timestamp
+      : (overview && overview.last_message_at ? new Date(overview.last_message_at).getTime() : null);
+    const timeLabel = formatSidebarTime(lastTs);
+
+    let preview = lastMsg ? getMessagePreviewText(lastMsg) : `ID: ${c.number}`;
+    preview = String(preview).replace(/\s+/g, ' ').trim();
+    if (lastMsg && lastMsg.type === 'own' && !lastMsg.decryptError) preview = `Du: ${preview}`;
+    if (preview.length > 42) preview = preview.slice(0, 42) + '…';
+    const tickHtml = lastMsg && lastMsg.type === 'own' ? '<span class="contact-ticks" aria-hidden="true">✓✓</span>' : '';
+    const unreadBadge = unread > 0 ? `<span class="contact-unread-badge" aria-label="${unread} ungelesene Nachrichten">${unread > 99 ? '99+' : unread}</span>` : '';
 
     li.innerHTML = `
       <div class="avatar">${c.isSupport ? '<svg class="ui-icon"><use href="#i-ticket"></use></svg>' : displayName.slice(0, 2).toUpperCase()}</div>
       <div class="contact-details">
-        <span class="contact-name">${displayName} ${founderBadge}</span>
-        <span class="contact-preview">${escapeHtml(preview)}</span>
+        <div class="contact-top-row">
+          <span class="contact-name">${displayName} ${founderBadge}</span>
+          ${timeLabel ? `<span class="contact-time">${escapeHtml(timeLabel)}</span>` : ''}
+        </div>
+        <div class="contact-bottom-row">
+          <span class="contact-preview">${tickHtml}${escapeHtml(preview)}</span>
+          ${tag}
+        </div>
       </div>
-      ${tag}
+      ${unreadBadge}
     `;
     li.addEventListener('click', () => selectContact(c));
     list.appendChild(li);
   });
+  applyContactSearchFilter();
 }
 
 async function handleAddContact() {
@@ -4219,6 +4681,7 @@ async function handleDeleteContact() {
     await deleteContactFromApi(deletedNumber);
     // Merken, damit der Chat nicht beim nächsten D1-Abgleich automatisch wieder auftaucht.
     markContactDeleted(deletedNumber);
+    clearUnreadFor(deletedNumber);
     contacts = contacts.filter(c => c.number !== deletedNumber);
     activeContact = null;
     renderContacts();
@@ -4235,6 +4698,7 @@ async function handleDeleteContact() {
 function selectContact(contact) {
   activeContact = contact;
   activeGroup = null;
+  if (contact && contact.number) clearUnreadFor(contact.number);
   renderContacts();
   renderGroupsList();
 
@@ -4793,6 +5257,7 @@ function registerOwnSavedMessage(savedMsg, payloadText, contactNumber, senderNum
     }
   }
   if (msgObj.expiresAt) scheduleSelfDestruct(msgObj.id, contactNumber, msgObj.expiresAt - Date.now());
+  renderContacts();
   return msgObj;
 }
 
@@ -4948,6 +5413,7 @@ async function loadChatOverview() {
     if (!currentUser) return;
     applyChatOverview(Array.isArray(data.chats) ? data.chats : []);
     await hydrateContactsFromChats();
+    renderContacts();
   } catch (e) {
     console.warn('Chatliste konnte nicht geladen werden.');
   }
@@ -5214,6 +5680,7 @@ async function handleDeleteChat(chat) {
       throw new Error(err.error || 'Chat konnte nicht gelöscht werden.');
     }
     delete chatMetaCache[chat.room_id];
+    if (peer.main_number) clearUnreadFor(peer.main_number);
     Object.keys(contactMetaCache).forEach(num => {
       if (contactMetaCache[num] && contactMetaCache[num].room_id === chat.room_id) {
         delete contactMetaCache[num];
@@ -5252,10 +5719,13 @@ async function handleDeleteAllChats() {
     historyState.hasMore = false;
     historyState.nextBefore = null;
     contacts.forEach(c => sessionStorage.removeItem(SESSION_CHAT_PREFIX + c.number));
+    unreadCounts = {};
+    saveUnreadCounts();
     const container = document.getElementById('messages-container');
     if (container) container.innerHTML = '';
     syncRetentionSelector(null);
     showToast('Alle Chats gelöscht.');
+    renderContacts();
     loadChatOverview();
   } catch (err) {
     showToast(err.message, true);
@@ -5743,6 +6213,10 @@ async function handleIncomingMessage(record) {
     } catch (e) {}
   }
 
+  const myNumbers = getMyAllNumbers();
+  const isForMe = isOwn || (record.recipient_id ? record.recipient_id === currentUser.id : myNumbers.includes(record.recipient_number));
+  if (!isForMe) return;
+
   const msgObj = {
     id: record.id,
     sender_number: record.sender_number || (isOwn ? currentUser.main_number : peerNumber),
@@ -5759,18 +6233,18 @@ async function handleIncomingMessage(record) {
   saveChatMessage(peerNumber, msgObj);
   if (!isOwn) playSoundFeedback('receive');
 
-  const myNumbers = getMyAllNumbers();
-  const isForMe = isOwn || (record.recipient_id ? record.recipient_id === currentUser.id : myNumbers.includes(record.recipient_number));
-  if (!isForMe) return;
-
-  if (activeContact && activeContact.number === peerNumber) {
+  const isActiveChat = !!(activeContact && activeContact.number === peerNumber);
+  if (isActiveChat) {
+    clearUnreadFor(peerNumber);
     if (!document.getElementById(`msg-${msgObj.id}`)) {
       appendMessageUI(msgObj, true);
       if (!isOwn) scheduleViewOnceAck(record, msgObj);
     }
   } else if (!isOwn) {
+    incrementUnreadFor(peerNumber);
     showToast(`Neue E2EE Nachricht von ${contact ? (contact.nickname || peerNumber) : peerNumber}!`);
   }
+  renderContacts();
   if (msgObj.expiresAt) scheduleSelfDestruct(msgObj.id, peerNumber, msgObj.expiresAt - Date.now());
 }
 
