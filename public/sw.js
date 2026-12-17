@@ -21,7 +21,7 @@ self.addEventListener('push', (event) => {
 
   const notificationType = data.type || 'message';
   let title = data.title || 'AegisChat';
-  let body = data.body || 'Neue verschlüsselte Nachricht erhalten';
+  let body = data.body || 'Neue Nachricht erhalten';
   let options = {
     body: body,
     icon: '/favicon.svg',
@@ -30,8 +30,8 @@ self.addEventListener('push', (event) => {
   };
 
   if (notificationType === 'call') {
-    title = data.title || 'AegisChat Call';
-    body = data.body || 'Eingehender verschlüsselter Anruf...';
+    title = data.title || 'AegisChat Anruf';
+    body = data.body || 'Eingehender Anruf...';
     options.body = body;
     options.vibrate = [300, 100, 300, 100, 300, 100, 300];
     options.requireInteraction = true;

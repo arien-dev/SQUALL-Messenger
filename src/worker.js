@@ -28,6 +28,182 @@ export { RealtimeHub } from "./realtime-hub.js";
 
 const EMPTY_WEB_PUSH_KEY = "eyJrZXlfb3BzIjpbXSwiZXh0Ijp0cnVlLCJrdHkiOiJFQyIsIngiOiJYc0hhR0pDQUI2MWpkZFV3MTh4Q0MxU2czanpHVmlYcURzeVZwZ0NaYWFnIiwieSI6IjgwMGRzNkNpVU83S0ticC14dEJkRDJESy1ibXFnaDVCMlNMLWs5bDhoc0kiLCJjcnYiOiJQLTI1NiJ9";
 
+// ---------- Link-Vorschau & OpenStreetMap-Geocoding (serverseitiger Proxy) ----------
+const LINK_PREVIEW_TIMEOUT_MS = 7000;
+const GEO_LOOKUP_TIMEOUT_MS = 7000;
+const PREVIEW_MAX_BYTES = 300 * 1024;
+const PRIVATE_HOST_RE = /^(localhost|127\.|0\.|10\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1?\]?$|\[?::ffff:|\[?fe80:|\[?f[cd][0-9a-f]{2}:|.*\.local$|.*\.internal$|.*\.localhost$)/i;
+
+function isSafePublicHttpUrl(raw) {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    const host = u.hostname.toLowerCase();
+    if (!host) return false;
+    if (PRIVATE_HOST_RE.test(host)) return false;
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+      const parts = host.split(".").map((n) => parseInt(n, 10));
+      if (parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return false;
+      if (parts[0] === 10 || parts[0] === 127 || parts[0] === 0) return false;
+      if (parts[0] === 192 && parts[1] === 168) return false;
+      if (parts[0] === 169 && parts[1] === 254) return false;
+      if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return false;
+    }
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 7000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function decodeHtmlEntities(value) {
+  if (!value) return "";
+  return String(value)
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function extractMetaContent(html, names) {
+  for (const name of names) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re1 = new RegExp(`<meta[^>]+(?:property|name|itemprop)=["']${escaped}["'][^>]*content=["']([^"']*)["'][^>]*>`, "i");
+    const m1 = html.match(re1);
+    if (m1 && m1[1]) return decodeHtmlEntities(m1[1]);
+    const re2 = new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]*(?:property|name|itemprop)=["']${escaped}["'][^>]*>`, "i");
+    const m2 = html.match(re2);
+    if (m2 && m2[1]) return decodeHtmlEntities(m2[1]);
+  }
+  return "";
+}
+
+function safeDecodeURIComponent(value) {
+  try { return decodeURIComponent(value); } catch (e) { return value; }
+}
+
+async function buildLinkPreview(rawUrl) {
+  if (!isSafePublicHttpUrl(rawUrl)) return { error: "Ungültige oder nicht erlaubte URL.", status: 400 };
+  const urlObj = new URL(rawUrl);
+  const headers = {
+    "User-Agent": "Mozilla/5.0 (compatible; AegisChatPreview/1.0)",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.6",
+    "Accept-Language": "de-DE,de;q=0.9,en;q=0.6"
+  };
+  let res = null;
+  let finalUrl = urlObj.toString();
+  try {
+    // Weiterleitungen manuell prüfen, damit keine internen Adressen umgangen werden.
+    for (let hop = 0; hop < 5; hop++) {
+      if (!isSafePublicHttpUrl(finalUrl)) return { error: "Ungültige oder nicht erlaubte URL.", status: 400 };
+      res = await fetchWithTimeout(finalUrl, { redirect: "manual", headers }, LINK_PREVIEW_TIMEOUT_MS);
+      if (![301, 302, 303, 307, 308].includes(res.status)) break;
+      const location = res.headers.get("location");
+      if (!location) return { error: "URL konnte nicht geladen werden.", status: 502 };
+      finalUrl = new URL(location, finalUrl).toString();
+      res = null;
+    }
+  } catch (e) {
+    return { error: "URL konnte nicht geladen werden.", status: 502 };
+  }
+  if (!res) return { error: "Zu viele Weiterleitungen.", status: 502 };
+  if (!res.ok) return { error: "URL antwortet mit Fehler.", status: 502 };
+  const contentType = res.headers.get("content-type") || "";
+  const result = {
+    url: urlObj.toString(),
+    final_url: finalUrl,
+    site_name: urlObj.hostname.replace(/^www\./, ""),
+    title: "",
+    description: "",
+    image: "",
+    favicon: "",
+    type: contentType.includes("image/") ? "image" : "website"
+  };
+  if (contentType.includes("image/") && isSafePublicHttpUrl(result.final_url)) {
+    result.image = result.final_url;
+    result.title = safeDecodeURIComponent(urlObj.pathname.split("/").pop() || urlObj.hostname);
+    return { preview: result };
+  }
+  if (!contentType.includes("html") && !contentType.includes("xml") && !contentType.includes("text/plain")) {
+    const fileName = safeDecodeURIComponent(urlObj.pathname.split("/").pop() || urlObj.hostname);
+    result.title = fileName || urlObj.hostname;
+    return { preview: result };
+  }
+  let html = "";
+  try {
+    const buf = await res.arrayBuffer();
+    const bytes = new Uint8Array(buf.slice(0, PREVIEW_MAX_BYTES));
+    html = new TextDecoder("utf-8").decode(bytes);
+  } catch (e) {
+    return { error: "URL-Inhalt konnte nicht gelesen werden.", status: 502 };
+  }
+  const rawTitleTag = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  result.title = extractMetaContent(html, ["og:title", "twitter:title", "title"]) || decodeHtmlEntities(rawTitleTag ? rawTitleTag[1] : "") || urlObj.hostname;
+  result.description = extractMetaContent(html, ["og:description", "twitter:description", "description"]);
+  const image = extractMetaContent(html, ["og:image", "og:image:url", "twitter:image", "twitter:image:src"]);
+  if (image) {
+    try { result.image = new URL(image, result.final_url).toString(); } catch (e) { result.image = ""; }
+  }
+  result.site_name = extractMetaContent(html, ["og:site_name"]) || result.site_name;
+  const faviconMatch = html.match(/<link[^>]+rel=["'][^"']*icon[^"']*["'][^>]*href=["']([^"']+)["']/i);
+  if (faviconMatch && faviconMatch[1]) {
+    try { result.favicon = new URL(faviconMatch[1], result.final_url).toString(); } catch (e) { result.favicon = ""; }
+  }
+  if (result.title.length > 160) result.title = result.title.slice(0, 157) + "...";
+  if (result.description.length > 300) result.description = result.description.slice(0, 297) + "...";
+  return { preview: result };
+}
+
+async function geocodeAddress(query) {
+  const q = String(query || "").trim().slice(0, 240);
+  if (q.length < 3) return [];
+  const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=3&accept-language=de&q=${encodeURIComponent(q)}`;
+  const res = await fetchWithTimeout(url, {
+    headers: { "User-Agent": "AegisChat/3.0 (OpenStreetMap contact search)", "Accept": "application/json" }
+  }, GEO_LOOKUP_TIMEOUT_MS);
+  if (!res.ok) return [];
+  const rows = await res.json();
+  if (!Array.isArray(rows)) return [];
+  return rows.map((row) => ({
+    lat: parseFloat(row.lat),
+    lon: parseFloat(row.lon),
+    display_name: row.display_name || q,
+    name: (row.name || (row.display_name || q).split(",")[0] || q),
+    boundingbox: Array.isArray(row.boundingbox) ? row.boundingbox : null
+  })).filter((row) => Number.isFinite(row.lat) && Number.isFinite(row.lon));
+}
+
+async function reverseGeocode(lat, lon) {
+  const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&accept-language=de&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`;
+  const res = await fetchWithTimeout(url, {
+    headers: { "User-Agent": "AegisChat/3.0 (OpenStreetMap contact search)", "Accept": "application/json" }
+  }, GEO_LOOKUP_TIMEOUT_MS);
+  if (!res.ok) return null;
+  const row = await res.json();
+  if (!row || !row.display_name) return null;
+  return {
+    lat: parseFloat(lat),
+    lon: parseFloat(lon),
+    display_name: row.display_name,
+    name: (row.name || row.display_name.split(",")[0] || "Standort")
+  };
+}
+
+
 async function handleWebSocket(request, env, url) {
   if ((request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") {
     return errorResponse("WebSocket-Upgrade erforderlich.", 426);
@@ -628,25 +804,25 @@ async function handleApi(request, env, ctx, url) {
     if (!rawSearch) return errorResponse("Nummer oder Nutzername erforderlich.", 400);
     const cleanSearch = rawSearch.trim();
     if (cleanSearch === "111111" || cleanSearch === "11111111" || cleanSearch === "000000" || cleanSearch === "00000000" || cleanSearch.toLowerCase() === "support") {
-      const supp = await env.DB.prepare("SELECT public_key, display_name, avatar_url, share_profile, username FROM profiles WHERE main_number = ?").bind("11111111").first();
+      const supp = await env.DB.prepare("SELECT public_key, display_name, avatar_url, share_profile, username, bio FROM profiles WHERE main_number = ?").bind("11111111").first();
       if (supp && supp.public_key && supp.public_key.length > 10) {
         return jsonResponse({
           number: "11111111", username: supp.username || "support", public_key: supp.public_key,
           display_name: supp.display_name || "Offizieller Support", avatar_url: supp.avatar_url || null,
-          share_profile: true, isSupport: true, is_disabled: false, isBurner: false
+          bio: supp.bio || "", share_profile: true, isSupport: true, is_disabled: false, isBurner: false
         });
       }
       return jsonResponse({
         number: "11111111", username: "support", public_key: EMPTY_WEB_PUSH_KEY,
-        display_name: "Offizieller Support", avatar_url: null, share_profile: true,
+        display_name: "Offizieller Support", avatar_url: null, bio: "", share_profile: true,
         isSupport: true, is_disabled: false, isBurner: false
       });
     }
     let profile = null;
     if (/^\d{8}$/.test(cleanSearch)) {
-      profile = await env.DB.prepare("SELECT public_key, display_name, avatar_url, share_profile, is_disabled, username, main_number FROM profiles WHERE main_number = ?").bind(cleanSearch).first();
+      profile = await env.DB.prepare("SELECT public_key, display_name, avatar_url, share_profile, is_disabled, username, main_number, bio FROM profiles WHERE main_number = ?").bind(cleanSearch).first();
     } else {
-      profile = await env.DB.prepare("SELECT public_key, display_name, avatar_url, share_profile, is_disabled, username, main_number FROM profiles WHERE lower(username) = lower(?)").bind(cleanSearch).first();
+      profile = await env.DB.prepare("SELECT public_key, display_name, avatar_url, share_profile, is_disabled, username, main_number, bio FROM profiles WHERE lower(username) = lower(?)").bind(cleanSearch).first();
     }
     if (profile) {
       const isProfDisabled = !!profile.is_disabled;
@@ -658,11 +834,12 @@ async function handleApi(request, env, ctx, url) {
         number: profile.main_number, username: profile.username, public_key: profile.public_key,
         display_name: isShared ? profile.display_name || null : null,
         avatar_url: isShared ? profile.avatar_url || null : null,
+        bio: isShared ? (profile.bio || "") : "",
         share_profile: isShared, isBurner: false
       });
     }
     const burner = await env.DB.prepare(
-      `SELECT d.user_id, d.expires_at, p.public_key, p.display_name, p.avatar_url, p.share_profile, p.is_disabled, p.username
+      `SELECT d.user_id, d.expires_at, p.public_key, p.display_name, p.avatar_url, p.share_profile, p.is_disabled, p.username, p.bio
        FROM disposable_numbers d JOIN profiles p ON p.id = d.user_id
        WHERE d.burner_number = ? AND d.active = 1`
     ).bind(cleanSearch).first();
@@ -677,6 +854,7 @@ async function handleApi(request, env, ctx, url) {
           number: cleanSearch, username: burner.username, public_key: burner.public_key,
           display_name: isShared ? burner.display_name || null : null,
           avatar_url: isShared ? burner.avatar_url || null : null,
+          bio: isShared ? (burner.bio || "") : "",
           share_profile: isShared, isBurner: true
         });
       }
@@ -690,8 +868,9 @@ async function handleApi(request, env, ctx, url) {
     const body = await readJsonBody(request);
     const sets = [];
     const values = [];
-    if (body.display_name !== undefined) { sets.push("display_name = ?"); values.push(body.display_name); }
-    if (body.avatar_url !== undefined) { sets.push("avatar_url = ?"); values.push(body.avatar_url); }
+    if (body.display_name !== undefined) { sets.push("display_name = ?"); values.push(String(body.display_name).slice(0, 60)); }
+    if (body.avatar_url !== undefined) { sets.push("avatar_url = ?"); values.push(String(body.avatar_url).slice(0, 1000)); }
+    if (body.bio !== undefined) { sets.push("bio = ?"); values.push(String(body.bio).slice(0, 160)); }
     if (body.share_profile !== undefined) { sets.push("share_profile = ?"); values.push(body.share_profile ? 1 : 0); }
     if (body.public_key !== undefined) { sets.push("public_key = ?"); values.push(body.public_key); }
     if (body.encrypted_private_key !== undefined) { sets.push("encrypted_private_key = ?"); values.push(body.encrypted_private_key); }
@@ -701,6 +880,46 @@ async function handleApi(request, env, ctx, url) {
     }
     const updated = await env.DB.prepare("SELECT * FROM profiles WHERE id = ?").bind(auth.user.id).first();
     return jsonResponse([normalizeProfile(updated)]);
+  }
+
+  // ---------- Link-Vorschau (OG-Metadaten) ----------
+  if (pathname === "/api/link-preview" && method === "GET") {
+    const auth = await getAuthUser(env, request);
+    if (!auth) return errorResponse("Nicht autorisiert. Gültiges Token erforderlich.", 401);
+    const target = url.searchParams.get("url") || "";
+    if (!target) return errorResponse("url erforderlich.", 400);
+    const result = await buildLinkPreview(target);
+    if (result.error) return errorResponse(result.error, result.status || 400);
+    return jsonResponse(result.preview);
+  }
+
+  // ---------- OpenStreetMap: Adresssuche & Reverse-Geocoding ----------
+  if (pathname === "/api/geo/search" && method === "GET") {
+    const auth = await getAuthUser(env, request);
+    if (!auth) return errorResponse("Nicht autorisiert. Gültiges Token erforderlich.", 401);
+    const q = url.searchParams.get("q") || "";
+    try {
+      const results = await geocodeAddress(q);
+      return jsonResponse({ results });
+    } catch (e) {
+      return errorResponse("Adresssuche fehlgeschlagen.", 502);
+    }
+  }
+
+  if (pathname === "/api/geo/reverse" && method === "GET") {
+    const auth = await getAuthUser(env, request);
+    if (!auth) return errorResponse("Nicht autorisiert. Gültiges Token erforderlich.", 401);
+    const lat = parseFloat(url.searchParams.get("lat") || "");
+    const lon = parseFloat(url.searchParams.get("lon") || "");
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+      return errorResponse("Gültige Koordinaten erforderlich.", 400);
+    }
+    try {
+      const result = await reverseGeocode(lat, lon);
+      return jsonResponse(result || { lat, lon, display_name: `${lat.toFixed(5)}, ${lon.toFixed(5)}`, name: "Standort" });
+    } catch (e) {
+      return errorResponse("Standortsuche fehlgeschlagen.", 502);
+    }
   }
 
   // ---------- Kontakte ----------
@@ -795,8 +1014,8 @@ async function handleApi(request, env, ctx, url) {
     if (stored.recipientId !== auth.user.id) {
       const isCall = body.type === "call" || body.message_type === "call";
       ctx.waitUntil(sendPushNotification(env, stored.recipientId, isCall
-        ? { title: "AegisChat Call", body: "Eingehender verschlüsselter Anruf...", type: "call" }
-        : { title: "AegisChat", body: "Neue verschlüsselte Nachricht erhalten", type: "message" }));
+        ? { title: "AegisChat Anruf", body: "Eingehender Anruf...", type: "call" }
+        : { title: "AegisChat", body: "Neue Nachricht erhalten", type: "message" }));
     }
     return jsonResponse(stored.message, 201);
   }
