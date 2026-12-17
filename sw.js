@@ -1,6 +1,7 @@
-// Service Worker for SQUALL PWA: App-Shell-Cache & Web Push Notifications
+// Service Worker for SQUALL PWA: App-Shell-Cache, Web Push & Benachrichtigungen
 
-const CACHE_NAME = 'squall-shell-v2';
+const CACHE_NAME = 'squall-shell-v4';
+const APP_ROUTE_PATHS = ['/', '/index.html', '/support', '/chat', '/admin/dashboard'];
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -17,6 +18,19 @@ const APP_SHELL = [
   '/logo-dark.svg',
   '/vendor/simplewebauthn-browser.js'
 ];
+
+function isAppRoute(pathname) {
+  return APP_ROUTE_PATHS.includes(pathname);
+}
+
+function isAppClientUrl(urlString) {
+  try {
+    const u = new URL(urlString);
+    return u.origin === self.location.origin && isAppRoute(u.pathname);
+  } catch (e) {
+    return false;
+  }
+}
 
 // --- App-Shell vorinstallieren ---
 self.addEventListener('install', (event) => {
@@ -54,6 +68,31 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/') || url.pathname === '/ws' || url.pathname === '/sw.js') return;
 
+  // Navigationen (inkl. Shortcut- und Share-Target-URLs mit Query) immer frisch laden.
+  // Nur echte App-Routen dürfen die Offline-Shell unter /index.html ersetzen –
+  // Rechtsseiten & Co. dürfen den Offline-Start der App nicht überschreiben.
+  if (request.mode === 'navigate') {
+    event.respondWith((async () => {
+      try {
+        const response = await fetch(request);
+        if (response && response.ok && isAppRoute(url.pathname)) {
+          const cache = await caches.open(CACHE_NAME);
+          try { await cache.put('/index.html', response.clone()); } catch (e) {}
+        }
+        return response;
+      } catch (err) {
+        const cache = await caches.open(CACHE_NAME);
+        const shell = (await cache.match('/index.html')) || (await cache.match('/'));
+        if (shell) return shell;
+        return new Response('SQUALL ist offline. Bitte prüfe deine Internetverbindung.', {
+          status: 503,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+        });
+      }
+    })());
+    return;
+  }
+
   event.respondWith((async () => {
     const cache = await caches.open(CACHE_NAME);
 
@@ -69,11 +108,6 @@ self.addEventListener('fetch', (event) => {
       const cached = await cache.match(request);
       if (cached) return cached;
 
-      if (request.mode === 'navigate') {
-        const shell = (await cache.match('/index.html')) || (await cache.match('/'));
-        if (shell) return shell;
-      }
-
       return new Response('SQUALL ist offline. Bitte prüfe deine Internetverbindung.', {
         status: 503,
         headers: { 'Content-Type': 'text/plain; charset=utf-8' }
@@ -82,6 +116,68 @@ self.addEventListener('fetch', (event) => {
   })());
 });
 
+// --- Benachrichtigungs-Bausteine ---
+function buildNotificationPayload(data) {
+  const type = data.type || 'message';
+  const chatNumber = String(data.chat_number || data.sender_number || '').trim();
+
+  const targetUrl = new URL('/', self.location.origin);
+  if (chatNumber) {
+    targetUrl.searchParams.set('chat', chatNumber);
+  } else if (data.url) {
+    try {
+      const parsed = new URL(data.url, self.location.origin);
+      if (parsed.origin === self.location.origin) targetUrl.href = parsed.href;
+    } catch (e) {}
+  }
+
+  let title = data.title || 'SQUALL';
+  let body = data.body || 'Neue Nachricht';
+  if (type === 'call') {
+    title = data.title || 'SQUALL Anruf';
+    body = data.body || 'Eingehender Anruf...';
+  } else if (type === 'contact') {
+    title = data.title || 'SQUALL';
+    body = data.body || 'Neuer Kontakt hat sich verbunden';
+  } else if (type === 'message') {
+    title = data.title || data.sender_name || 'SQUALL';
+    body = data.body || 'Neue Nachricht';
+  }
+
+  const tag = type === 'call'
+    ? 'squall-call'
+    : type === 'contact'
+      ? 'squall-contact'
+      : `squall-chat-${chatNumber || 'message'}`;
+
+  const options = {
+    body,
+    icon: '/icon-192.png',
+    badge: '/icon-192.png',
+    tag,
+    data: { ...data, chat_number: chatNumber || null, type, url: targetUrl.href },
+    dir: 'auto',
+    lang: 'de'
+  };
+
+  if (type === 'call') {
+    options.vibrate = [300, 100, 300, 100, 300, 100, 300];
+    options.requireInteraction = true;
+    options.renotify = true;
+    options.actions = [{ action: 'open', title: 'Öffnen' }];
+  } else if (type === 'contact') {
+    options.vibrate = [100, 50, 100];
+    options.renotify = true;
+    options.actions = [{ action: 'open', title: 'Öffnen' }];
+  } else {
+    options.vibrate = [100, 50, 100];
+    options.renotify = true;
+    options.actions = [{ action: 'open', title: 'Chat öffnen' }];
+  }
+
+  return { title, options, type };
+}
+
 // --- Push Notification Handler ---
 self.addEventListener('push', (event) => {
   let data = {};
@@ -89,65 +185,70 @@ self.addEventListener('push', (event) => {
     try {
       data = event.data.json();
     } catch (e) {
-      data = { title: 'SQUALL', body: event.data.text() };
+      data = { title: 'SQUALL', body: event.data.text(), type: 'message' };
     }
   }
 
-  const notificationType = data.type || 'message';
-  let title = data.title || 'SQUALL';
-  let body = data.body || 'Neue Nachricht erhalten';
-  let options = {
-    body: body,
-    icon: '/icon-192.png',
-    badge: '/icon-192.png',
-    data: data
-  };
+  event.waitUntil((async () => {
+    const { title, options, type } = buildNotificationPayload(data || {});
 
-  if (notificationType === 'call') {
-    title = data.title || 'SQUALL Anruf';
-    body = data.body || 'Eingehender Anruf...';
-    options.body = body;
-    options.vibrate = [300, 100, 300, 100, 300, 100, 300];
-    options.requireInteraction = true;
-    options.tag = 'squall-call';
-    options.renotify = true;
-  } else if (notificationType === 'contact') {
-    title = data.title || 'SQUALL';
-    body = data.body || 'Neuer Kontakt hat sich verbunden';
-    options.body = body;
-    options.vibrate = [100, 50, 100];
-    options.tag = 'squall-contact';
-  } else {
-    // Standard message
-    options.vibrate = [100, 50, 100];
-    options.tag = 'squall-message';
-  }
+    // Ist die App sichtbar, entscheidet die Seite selbst (z. B. aktiver Chat vs. anderer Chat),
+    // ob eine Benachrichtigung erscheint. So gibt es keine doppelten oder störenden Hinweise.
+    if (type === 'message') {
+      try {
+        const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+        const visible = windowClients.filter((client) => client.visibilityState === 'visible' && isAppClientUrl(client.url));
+        if (visible.length) {
+          for (const client of visible) {
+            try { client.postMessage({ type: 'squall-push', payload: options.data }); } catch (e) {}
+          }
+          return;
+        }
+      } catch (e) {}
+    }
 
-  event.waitUntil(
-    self.registration.showNotification(title, options)
-  );
+    await self.registration.showNotification(title, options);
+
+    // Dezenter Hinweis am App-Symbol, bis die App den echten Zähler setzt.
+    try {
+      if (self.navigator && typeof self.navigator.setAppBadge === 'function') {
+        await self.navigator.setAppBadge();
+      }
+    } catch (e) {}
+  })());
 });
 
 // --- Notification Click Handler ---
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  const data = event.notification.data || {};
+  const chatNumber = String(data.chat_number || data.chatNumber || '').trim();
 
-  const urlToOpen = new URL('/', self.location.origin).href;
+  let targetUrl = new URL('/', self.location.origin);
+  try {
+    if (data.url) {
+      const parsed = new URL(data.url, self.location.origin);
+      if (parsed.origin === self.location.origin) targetUrl.href = parsed.href;
+    }
+  } catch (e) {}
+  if (chatNumber && !targetUrl.searchParams.get('chat')) {
+    targetUrl.searchParams.set('chat', chatNumber);
+  }
 
-  const promiseChain = self.clients.matchAll({
-    type: 'window',
-    includeUncontrolled: true
-  }).then((windowClients) => {
-    for (let i = 0; i < windowClients.length; i++) {
-      const client = windowClients[i];
-      if (client.url === urlToOpen && 'focus' in client) {
-        return client.focus();
+  event.waitUntil((async () => {
+    const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    // Nur echte App-Fenster fokussieren – Rechtsseiten kennen den Chat-Listener nicht.
+    const appClients = windowClients.filter((client) => isAppClientUrl(client.url));
+    const existing = appClients.find((client) => client.visibilityState === 'visible') || appClients[0];
+    if (existing) {
+      try { await existing.focus(); } catch (e) {}
+      if (chatNumber) {
+        try { existing.postMessage({ type: 'squall-open-chat', chatNumber }); } catch (e) {}
       }
+      return;
     }
     if (self.clients.openWindow) {
-      return self.clients.openWindow(urlToOpen);
+      await self.clients.openWindow(targetUrl.href);
     }
-  });
-
-  event.waitUntil(promiseChain);
+  })());
 });

@@ -58,8 +58,10 @@ export function parseEncryptedPayload(input) {
   };
 }
 
-export function serializeMessage(row) {
+export function serializeMessage(row, options = {}) {
   if (!row) return null;
+  const includeDelivered = options.includeDelivered !== false;
+  const includeRead = options.includeRead === true;
   return {
     id: row.id,
     room_id: row.room_id,
@@ -73,8 +75,30 @@ export function serializeMessage(row) {
     created_at: row.created_at,
     expires_at: row.expires_at || null,
     view_once: !!row.view_once,
-    viewed_at: row.viewed_at || null
+    viewed_at: row.viewed_at || null,
+    delivered_at: includeDelivered ? (row.delivered_at || null) : null,
+    read_at: includeRead ? (row.read_at || null) : null
   };
+}
+
+function readReceiptsEnabledFromRow(row) {
+  if (!row) return true;
+  return row.read_receipts_enabled !== 0 && row.read_receipts_enabled !== false;
+}
+
+async function getParticipantReadReceiptPrefs(env, userIds) {
+  const unique = [...new Set((userIds || []).filter(Boolean))];
+  const prefs = {};
+  if (!unique.length) return prefs;
+  unique.forEach((id) => { prefs[id] = true; });
+  const placeholders = unique.map(() => "?").join(", ");
+  const rows = await env.DB.prepare(
+    `SELECT id, read_receipts_enabled FROM profiles WHERE id IN (${placeholders})`
+  ).bind(...unique).all();
+  for (const row of (rows && rows.results) || []) {
+    prefs[row.id] = readReceiptsEnabledFromRow(row);
+  }
+  return prefs;
 }
 
 export async function getOwnedNumbers(env, userId) {
@@ -146,6 +170,11 @@ export async function getRoomMessages(env, { userId, roomId, limit = 30, before 
   const state = await env.DB.prepare("SELECT cleared_before FROM chat_user_state WHERE user_id = ? AND room_id = ?").bind(userId, roomId).first();
   const clearedBefore = state && state.cleared_before ? state.cleared_before : null;
   const settings = await getChatSettings(env, roomId);
+  const participantPrefs = await getParticipantReadReceiptPrefs(env, parsedRoom.userIds);
+  const viewerReadEnabled = participantPrefs[userId] !== false;
+  const peerId = parsedRoom.userIds.find((id) => id !== userId) || userId;
+  const peerReadEnabled = participantPrefs[peerId] !== false;
+  const canSeeReadReceipts = viewerReadEnabled && peerReadEnabled;
 
   let cursorCreated = null;
   let cursorId = null;
@@ -182,14 +211,21 @@ export async function getRoomMessages(env, { userId, roomId, limit = 30, before 
   const hasMore = rows.length > cap;
   if (hasMore) rows = rows.slice(0, cap);
   const oldest = rows.length ? rows[rows.length - 1] : null;
-  const messages = rows.reverse().map(serializeMessage);
+  const messages = rows.reverse().map((row) => {
+    const own = row.sender_id === userId;
+    return serializeMessage(row, {
+      includeDelivered: own,
+      includeRead: own && canSeeReadReceipts
+    });
+  });
   return {
     room_id: roomId,
     messages,
     has_more: hasMore,
     next_before: hasMore && oldest ? `${oldest.created_at}|${oldest.id}` : null,
     retention_mode: settings.retention_mode,
-    retention_seconds: settings.retention_seconds
+    retention_seconds: settings.retention_seconds,
+    read_receipts_enabled: viewerReadEnabled
   };
 }
 
@@ -359,6 +395,121 @@ export async function deleteAllChatsForUser(env, userId) {
     deleted.push({ room_id: result.room_id, participants: result.participants });
   }
   return { success: true, deleted_rooms: deleted.length, rooms: deleted };
+}
+
+// Bestätigt dem Absender, dass Nachrichten beim Empfänger angekommen sind (graue Doppel-Haken).
+// Zustellbestätigungen sind unabhängig von den Lesebestätigungen.
+export async function markMessagesDelivered(env, { userId, messageIds }) {
+  if (!userId) throw httpError(401, "Nicht autorisiert.");
+  const ids = [...new Set((Array.isArray(messageIds) ? messageIds : []).map((id) => String(id || "").trim()).filter(Boolean))].slice(0, 100);
+  if (!ids.length) return { success: true, delivered_at: null, groups: [] };
+  const placeholders = ids.map(() => "?").join(", ");
+  const res = await env.DB.prepare(
+    `SELECT id, room_id, sender_id, recipient_id, delivered_at FROM messages
+     WHERE id IN (${placeholders}) AND recipient_id = ?`
+  ).bind(...ids, userId).all();
+  const rows = ((res && res.results) || []).filter((row) => row.sender_id !== userId && !row.delivered_at);
+  if (!rows.length) return { success: true, delivered_at: null, groups: [] };
+
+  const nowIso = new Date().toISOString();
+  const rowPlaceholders = rows.map(() => "?").join(", ");
+  await env.DB.prepare(
+    `UPDATE messages SET delivered_at = ?
+     WHERE id IN (${rowPlaceholders}) AND recipient_id = ? AND delivered_at IS NULL`
+  ).bind(nowIso, ...rows.map((row) => row.id), userId).run();
+
+  const groupsByKey = new Map();
+  for (const row of rows) {
+    const key = `${row.room_id}|${row.sender_id}`;
+    if (!groupsByKey.has(key)) {
+      groupsByKey.set(key, {
+        room_id: row.room_id,
+        sender_id: row.sender_id,
+        recipient_id: userId,
+        message_ids: [],
+        delivered_at: nowIso,
+        read_at: null
+      });
+    }
+    groupsByKey.get(key).message_ids.push(row.id);
+  }
+  return { success: true, delivered_at: nowIso, groups: [...groupsByKey.values()] };
+}
+
+// Markiert alle eingehenden Nachrichten eines Chats als gelesen (Lesebestätigung).
+// Ist die Funktion beim Empfänger oder beim Absender ausgeschaltet, werden keine
+// Lesebestätigungen erzeugt bzw. an den Absender gemeldet.
+export async function markRoomRead(env, { userId, roomId }) {
+  if (!userId) throw httpError(401, "Nicht autorisiert.");
+  const parsedRoom = parseRoomId(roomId);
+  if (!parsedRoom) throw httpError(400, "Ungültige Raum-ID.");
+  if (!parsedRoom.userIds.includes(userId)) throw httpError(403, "Kein Zugriff auf diesen Chat.");
+  const participantPrefs = await getParticipantReadReceiptPrefs(env, parsedRoom.userIds);
+  const recipientReadEnabled = participantPrefs[userId] !== false;
+
+  const nowIso = new Date().toISOString();
+  const state = await env.DB.prepare(
+    "SELECT cleared_before FROM chat_user_state WHERE user_id = ? AND room_id = ?"
+  ).bind(userId, roomId).first();
+  const clearedBefore = state && state.cleared_before ? state.cleared_before : null;
+  let sql = `SELECT id, sender_id FROM messages
+             WHERE room_id = ? AND recipient_id = ? AND read_at IS NULL
+               AND (expires_at IS NULL OR expires_at > ?)`;
+  const binds = [roomId, userId, nowIso];
+  if (clearedBefore) {
+    sql += " AND created_at > ?";
+    binds.push(clearedBefore);
+  }
+  const pendingRes = await env.DB.prepare(sql).bind(...binds).all();
+  const pendingRows = ((pendingRes && pendingRes.results) || []).filter((row) => row.sender_id !== userId);
+  if (!pendingRows.length) {
+    return { success: true, read_receipts_enabled: recipientReadEnabled, read_at: null, groups: [] };
+  }
+
+  // Zugestellt ist die Nachricht unabhängig von den Lesebestätigungen.
+  const allIds = pendingRows.map((row) => row.id);
+  const allPlaceholders = allIds.map(() => "?").join(", ");
+  await env.DB.prepare(
+    `UPDATE messages SET delivered_at = COALESCE(delivered_at, ?)
+     WHERE id IN (${allPlaceholders}) AND recipient_id = ? AND delivered_at IS NULL`
+  ).bind(nowIso, ...allIds, userId).run();
+
+  if (!recipientReadEnabled) {
+    return { success: true, read_receipts_enabled: false, read_at: null, groups: [] };
+  }
+
+  // Der Absender sieht nur dann Lesebestätigungen, wenn er sie nicht selbst ausgeschaltet hat.
+  // Bei ausgeschalteten Lesebestätigungen wird read_at bewusst nicht gesetzt, damit alte
+  // Nachrichten nicht später doch noch als gelesen erscheinen.
+  const readableRows = pendingRows.filter((row) => participantPrefs[row.sender_id] !== false);
+  if (!readableRows.length) {
+    return { success: true, read_receipts_enabled: true, read_at: null, groups: [] };
+  }
+  const ids = readableRows.map((row) => row.id);
+  const placeholders = ids.map(() => "?").join(", ");
+  await env.DB.prepare(
+    `UPDATE messages SET read_at = ?
+     WHERE id IN (${placeholders}) AND recipient_id = ? AND read_at IS NULL`
+  ).bind(nowIso, ...ids, userId).run();
+
+  const groups = [];
+  const groupsBySender = new Map();
+  for (const row of readableRows) {
+    if (!groupsBySender.has(row.sender_id)) {
+      const group = {
+        room_id: roomId,
+        sender_id: row.sender_id,
+        recipient_id: userId,
+        message_ids: [],
+        read_at: nowIso,
+        delivered_at: nowIso
+      };
+      groupsBySender.set(row.sender_id, group);
+      groups.push(group);
+    }
+    groupsBySender.get(row.sender_id).message_ids.push(row.id);
+  }
+  return { success: true, read_receipts_enabled: true, read_at: nowIso, groups };
 }
 
 export async function markMessageViewed(env, { userId, messageId }) {

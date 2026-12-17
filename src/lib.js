@@ -49,7 +49,8 @@ export function normalizeProfile(row) {
     ...row,
     share_profile: !!row.share_profile,
     is_disabled: !!row.is_disabled,
-    is_admin: !!row.is_admin
+    is_admin: !!row.is_admin,
+    read_receipts_enabled: row.read_receipts_enabled !== 0 && row.read_receipts_enabled !== false
   };
 }
 

@@ -16,12 +16,12 @@ import {
   signToken, verifyToken, verifyAdminToken, getAuthUser, resolveUserIdFromNumber,
   getSettingsMap, ensureSupportTicket
 } from "./lib.js";
-import { sendPushNotification } from "./push.js";
+import { sendPushNotification, buildMessagePushPayload } from "./push.js";
 import {
   storeEncryptedMessage, serializeMessage, getOwnedNumbers, getRoomMessages,
   getConversationMessages, getChatsForUser, setChatRetention, deleteChatForUser,
   deleteAllChatsForUser, markMessageViewed, purgeExpiredMessages,
-  broadcastToUsers
+  markMessagesDelivered, markRoomRead, broadcastToUsers
 } from "./messages.js";
 
 export { RealtimeHub } from "./realtime-hub.js";
@@ -872,6 +872,7 @@ async function handleApi(request, env, ctx, url) {
     if (body.avatar_url !== undefined) { sets.push("avatar_url = ?"); values.push(String(body.avatar_url).slice(0, 1000)); }
     if (body.bio !== undefined) { sets.push("bio = ?"); values.push(String(body.bio).slice(0, 160)); }
     if (body.share_profile !== undefined) { sets.push("share_profile = ?"); values.push(body.share_profile ? 1 : 0); }
+    if (body.read_receipts_enabled !== undefined) { sets.push("read_receipts_enabled = ?"); values.push(body.read_receipts_enabled ? 1 : 0); }
     if (body.public_key !== undefined) { sets.push("public_key = ?"); values.push(body.public_key); }
     if (body.encrypted_private_key !== undefined) { sets.push("encrypted_private_key = ?"); values.push(body.encrypted_private_key); }
     if (sets.length > 0) {
@@ -1013,9 +1014,14 @@ async function handleApi(request, env, ctx, url) {
     await broadcastToUsers(env, [auth.user.id, stored.recipientId], { type: "message", message: stored.message });
     if (stored.recipientId !== auth.user.id) {
       const isCall = body.type === "call" || body.message_type === "call";
-      ctx.waitUntil(sendPushNotification(env, stored.recipientId, isCall
-        ? { title: "SQUALL Anruf", body: "Eingehender Anruf...", type: "call" }
-        : { title: "SQUALL", body: "Neue Nachricht erhalten", type: "message" }));
+      const pushPayload = buildMessagePushPayload({
+        senderProfile: auth.profile,
+        senderNumber: stored.senderNumber,
+        roomId: stored.roomId,
+        messageId: stored.message.id,
+        isCall
+      });
+      ctx.waitUntil(sendPushNotification(env, stored.recipientId, pushPayload));
     }
     return jsonResponse(stored.message, 201);
   }
@@ -1057,6 +1063,49 @@ async function handleApi(request, env, ctx, url) {
       type: "message_deleted", id: row.id, room_id: row.room_id, reason: "deleted"
     });
     return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
+
+  // ---------- Zustell- & Lesebestätigungen ----------
+  if (pathname === "/api/messages/delivered" && method === "POST") {
+    const auth = await getAuthUser(env, request);
+    if (!auth) return errorResponse("Nicht autorisiert. Gültiges Token erforderlich.", 401);
+    const body = await readJsonBody(request);
+    const result = await markMessagesDelivered(env, { userId: auth.user.id, messageIds: body.message_ids });
+    for (const group of result.groups || []) {
+      await broadcastToUsers(env, [group.sender_id], {
+        type: "message_receipt",
+        status: "delivered",
+        room_id: group.room_id,
+        message_ids: group.message_ids,
+        delivered_at: group.delivered_at
+      });
+    }
+    const updated = (result.groups || []).reduce((sum, group) => sum + group.message_ids.length, 0);
+    return jsonResponse({ success: true, updated, delivered_at: result.delivered_at || null });
+  }
+
+  if (pathname === "/api/messages/read" && method === "POST") {
+    const auth = await getAuthUser(env, request);
+    if (!auth) return errorResponse("Nicht autorisiert. Gültiges Token erforderlich.", 401);
+    const body = await readJsonBody(request);
+    const result = await markRoomRead(env, { userId: auth.user.id, roomId: body.room_id });
+    for (const group of result.groups || []) {
+      await broadcastToUsers(env, [group.sender_id], {
+        type: "message_receipt",
+        status: "read",
+        room_id: group.room_id,
+        message_ids: group.message_ids,
+        read_at: group.read_at,
+        delivered_at: group.delivered_at
+      });
+    }
+    const updated = (result.groups || []).reduce((sum, group) => sum + group.message_ids.length, 0);
+    return jsonResponse({
+      success: true,
+      updated,
+      read_receipts_enabled: result.read_receipts_enabled !== false,
+      read_at: result.read_at || null
+    });
   }
 
   // ---------- Nachricht als angesehen markieren (View-Once -> Löschen) ----------

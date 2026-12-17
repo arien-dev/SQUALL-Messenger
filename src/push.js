@@ -110,6 +110,31 @@ async function encryptWebPushPayload(subscriptionKeys, payloadText) {
   return encryptedBody;
 }
 
+// Baut die Push-Nutzlast für eine neue Nachricht. Klartext-Inhalte kennt der Server nicht
+// (E2EE), daher enthält die Nutzlast nur Absender-Hinweis, Chat-Ziel und Typ.
+export function buildMessagePushPayload({ senderProfile, senderNumber, roomId, messageId, isCall = false }) {
+  const sharesProfile = !senderProfile || (senderProfile.share_profile !== 0 && senderProfile.share_profile !== false);
+  const senderName = sharesProfile
+    ? String((senderProfile && (senderProfile.display_name || senderProfile.username)) || "").trim().slice(0, 60)
+    : "";
+  const chatNumber = String(senderNumber || "").trim() || null;
+  const payload = {
+    type: isCall ? "call" : "message",
+    chat_number: chatNumber,
+    room_id: roomId || null,
+    message_id: messageId || null,
+    sender_name: senderName || null
+  };
+  if (isCall) {
+    payload.title = "SQUALL Anruf";
+    payload.body = senderName ? `Eingehender Anruf von ${senderName}` : "Eingehender Anruf...";
+  } else {
+    payload.title = senderName || "SQUALL";
+    payload.body = "Neue Nachricht";
+  }
+  return payload;
+}
+
 export async function sendPushNotification(env, userId, payloadObj) {
   if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY || !userId || !env.DB) return;
   try {

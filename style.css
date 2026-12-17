@@ -7034,3 +7034,77 @@ html {
     border-right: 1px solid var(--wa-border);
   }
 }
+
+/* ==========================================================================
+   Lesebestätigungen, Benachrichtigungen & Share-Target
+   ========================================================================== */
+
+.msg-tick.sent,
+.msg-tick.delivered {
+  opacity: 0.72;
+}
+
+.msg-tick.read {
+  color: #168acd;
+  opacity: 1;
+  font-weight: 700;
+}
+
+.wa-shell .contact-ticks {
+  display: inline-block;
+  font-weight: 700;
+  opacity: 1;
+}
+
+.wa-shell .contact-ticks.sent,
+.wa-shell .contact-ticks.delivered {
+  color: var(--wa-muted);
+}
+
+.wa-shell .contact-ticks.read {
+  color: #168acd;
+}
+
+.push-status-text {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--wa-header, var(--fill));
+  border: 1px solid var(--wa-border, var(--separator));
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--wa-muted, var(--label-2));
+}
+
+.share-target-preview {
+  width: 100%;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--wa-header, var(--fill));
+  border: 1px solid var(--wa-border, var(--separator));
+  text-align: left;
+}
+
+.share-target-label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wa-muted, var(--label-2));
+}
+
+.share-target-preview p {
+  margin: 0;
+  max-height: 92px;
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--wa-text, var(--label));
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+#push-test-btn {
+  margin-bottom: 4px;
+}

@@ -42,6 +42,21 @@ Zusätzlich gleicht der Client die Chatliste regelmäßig mit D1 ab (alle 5 s, w
 - **Alle Chats löschen:** `DELETE /api/chats` in den Einstellungen.
 - Räume sind nutzerpaar-basiert (`u:<userIdA>:<userIdB>`), damit Haupt- und Burner-Nummern desselben Paares denselben Chat bilden.
 
+## Lesebestätigungen & Benachrichtigungen
+
+- **Status-Ticks** (nur eigene 1:1-Nachrichten): `✓` gesendet, graue `✓✓` zugestellt, blaue `✓✓` gelesen.
+- **Lesebestätigungen pro Nutzer schaltbar** (`profiles.read_receipts_enabled`, Standard: an; Umschalter in den Einstellungen). Ist der Schalter aus, sendet und sieht der Nutzer keine Lesebestätigungen; der Server setzt kein `read_at` und liefert `read_at` nicht aus. Zustellbestätigungen bleiben aktiv.
+- **Endpunkte:** `POST /api/messages/delivered` (Zustellung durch Empfänger) und `POST /api/messages/read` (Chat gelesen) broadcasten `message_receipt` per WebSocket an den Sender. `PATCH /api/profiles/update` speichert `read_receipts_enabled`.
+- **Web Push:** Der Push-Payload enthält nur Metadaten (Sender-Name nur bei `share_profile`, Chat-Nummer, Raum- und Nachrichten-ID) – keinen Klartext, da E2EE. Der Service Worker unterdrückt Pushs für sichtbare Fenster und leitet sie an die Seite weiter; die Seite zeigt lokale Benachrichtigungen mit optionaler, entschlüsselter Vorschau (Standard: aus) und Test-Button.
+- Push wird beim Abmelden und beim Emergency-Lock abbestellt; ein App-Badge zeigt ungelesene Chats.
+
+## PWA-Ausbau
+
+- **Manifest-Shortcuts:** Neuer Chat, Einstellungen und Support (`/?action=new-chat|settings|support`).
+- **Share Target (GET):** Geteilte Texte/Links landen über `/?share_title=&share_text=&share_url=` in der App, zeigen eine Vorschau und werden im Chatverlauf-Komponisten vorbefüllt.
+- **App-Intents / Deep Links:** `/?chat=<nummer>` öffnet einen Chat direkt (auch aus Benachrichtigungen), `/?id=<nummer>` legt einen Kontakt an; `launch_handler` mit `launchQueue` nutzt bei installierten Apps das bestehende Fenster.
+- Service Worker `squall-shell-v4` cached nur die App-Shell unter `/index.html` (keine Query-Duplikate; Rechtsseiten überschreiben die Offline-Shell nicht) und stellt Benachrichtigungs-Klicks samt Chat-Routing bereit.
+
 ## E2EE & Datensparsamkeit in D1
 
 - Verschlüsselung: Web Crypto API (`window.crypto.subtle`), AES-GCM-256, frischer 12-Byte-IV pro Nachricht.
@@ -57,6 +72,8 @@ Zusätzlich gleicht der Client die Chatliste regelmäßig mit D1 ab (alle 5 s, w
 | `GET /api/conversations/:peer/messages?limit=&before=` | Verlauf + Retention + Pagination aus D1 |
 | `GET /api/rooms/:roomId/messages` | Verlauf über Raum-ID |
 | `POST /api/messages/:id/viewed` | View-Once-Nachricht nach Ansehen löschen |
+| `POST /api/messages/delivered` | Nachrichten als zugestellt markieren (Broadcast `message_receipt`) |
+| `POST /api/messages/read` | Chat als gelesen markieren (nur bei aktivierten Lesebestätigungen, Broadcast `message_receipt`) |
 | `DELETE /api/messages?id=` | Einzelne Nachricht löschen (nur Teilnehmer) |
 | `GET /api/chats` | Chat-Übersicht mit Aufbewahrung |
 | `PUT /api/chats/:roomId/retention` | Aufbewahrung pro Chat setzen |
@@ -74,7 +91,7 @@ src/lib.js          Auth/JWT, Passwort-Hashing, WebAuthn-Helfer, Settings
 src/messages.js     D1-Nachrichtenspeicher, Retention, Löschen, Broadcast-Helfer
 src/realtime-hub.js Durable Object RealtimeHub (WebSockets, /notify)
 src/push.js         Web-Push (VAPID, aes128gcm)
-migrations/         0001 Basis, 0002 Passkeys/Tickets, 0003 E2EE/Retention
+migrations/         0001 Basis, 0002 Passkeys/Tickets, 0003 E2EE/Retention, 0005 Lesebestätigungen
 app.js, index.html, style.css, public/, vendor/, sw.js  Frontend
 wrangler.toml       D1-, R2- und Durable-Object-Bindings, Cron
 ```

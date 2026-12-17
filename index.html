@@ -395,6 +395,10 @@
         <button id="close-new-chat-modal-btn" class="icon-btn" aria-label="Schließen">&times;</button>
       </div>
       <p class="modal-subtext" style="text-align:left; margin-bottom:14px;">Gib die 8-stellige Haupt-ID, eine Burner-ID oder einen Nutzernamen ein.</p>
+      <div id="share-target-preview" class="share-target-preview hidden">
+        <span class="share-target-label">Geteilter Inhalt – wähle einen Chat, um ihn einzufügen</span>
+        <p id="share-target-text"></p>
+      </div>
       <div class="form-group" style="width:100%;">
         <label for="peer-number-input">ID / Nutzername</label>
         <input type="text" id="peer-number-input" placeholder="z. B. 83920194" autocomplete="off">
@@ -832,6 +836,17 @@
             </label>
           </div>
 
+          <div class="admin-toggle-row" style="margin-top: 0; margin-bottom: 12px;">
+            <div class="admin-toggle-info">
+              <span style="font-weight: 600; font-size: 13px;">Lesebestätigungen</span>
+              <p class="settings-desc">Zeigt deinem Gegenüber blaue Haken, sobald du eine Nachricht gelesen hast. Ist die Funktion aus, sendest du keine Lesebestätigungen und siehst auch keine von anderen. Die Einstellung wird sofort gespeichert.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="settings-read-receipts-toggle" checked>
+              <span class="slider round"></span>
+            </label>
+          </div>
+
           <button id="save-profile-settings-btn" class="btn primary-btn full-width-btn" style="margin-bottom: 10px;">
             <span>Profil-Einstellungen Speichern</span>
           </button>
@@ -923,22 +938,41 @@
           <div id="passkey-status" class="status-msg"></div>
         </div>
 
-        <!-- CARD 3: PUSH BENACHRICHTIGUNGEN -->
-        <div class="settings-card-segment">
+        <!-- CARD 3: BENACHRICHTIGUNGEN -->
+        <div class="settings-card-segment" id="notifications-settings-card">
           <div class="settings-segment-header">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-            <h4>Push-Benachrichtigungen</h4>
+            <h4>Benachrichtigungen</h4>
           </div>
-          <div class="admin-toggle-row" style="margin-bottom: 8px;">
+          <p class="settings-desc" style="margin-bottom: 10px;">Neue Nachrichten, Anrufe und Kontakte melden sich auf diesem Gerät – auch wenn die App geschlossen ist. Ein Tipp auf die Benachrichtigung öffnet direkt den richtigen Chat.</p>
+          <div class="admin-toggle-row" style="margin-bottom: 6px;">
             <div class="admin-toggle-info">
               <span style="font-weight: 600; font-size: 13px;">Push-Benachrichtigungen aktivieren</span>
-              <p class="settings-desc">Informiert dich über wichtige Ereignisse (Nachrichten & Anrufe) auch im Hintergrund.</p>
+              <p class="settings-desc">Informiert dich über wichtige Ereignisse (Nachrichten &amp; Anrufe) auch im Hintergrund.</p>
             </div>
             <label class="switch">
               <input type="checkbox" id="settings-push-toggle">
               <span class="slider round"></span>
             </label>
           </div>
+          <p id="push-status-text" class="settings-desc push-status-text">Status wird geladen…</p>
+
+          <div class="admin-toggle-row" style="margin-top: 12px; margin-bottom: 6px;">
+            <div class="admin-toggle-info">
+              <span style="font-weight: 600; font-size: 13px;">Nachrichtenvorschau anzeigen</span>
+              <p class="settings-desc">Zeigt den entschlüsselten Nachrichtentext in Benachrichtigungen, solange SQUALL auf diesem Gerät geöffnet ist. Standardmäßig aus. Aus der Ferne sendet SQUALL nur einen allgemeinen Hinweis ohne Klartext.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="settings-notification-preview-toggle">
+              <span class="slider round"></span>
+            </label>
+          </div>
+
+          <button id="push-test-btn" type="button" class="btn secondary-btn full-width-btn" style="margin-top: 10px;">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+            <span>Test-Benachrichtigung senden</span>
+          </button>
+
           <div id="ios-pwa-notice" class="settings-info-box hidden" style="margin-top: 8px;">
             <p class="settings-desc" style="margin: 0; font-size: 12px; color: var(--text-bright);">
               <strong>iOS / Safari Hinweis:</strong> Um Push-Benachrichtigungen auf iOS zu empfangen, füge SQUALL in Safari über das Teilen-Menü (<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align: middle;"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>) <strong>"Zum Home-Bildschirm"</strong> hinzu.
@@ -1468,6 +1502,8 @@
           <li><span class="pwa-step-num">3</span><div><strong>Installation bestätigen</strong><small>SQUALL startet danach in einem eigenen Fenster – auch über Startmenü oder Dock.</small></div></li>
         </ol>
       </div>
+
+      <p class="pwa-install-note">Nach der Installation kannst du Links und Text direkt aus anderen Apps an SQUALL teilen, App-Verknüpfungen für neue Chats oder Einstellungen nutzen und Benachrichtigungen mit einem Tipp im richtigen Chat öffnen.</p>
 
       <button id="pwa-install-modal-close-btn" type="button" class="btn primary-btn full-width-btn pwa-install-done-btn">Verstanden</button>
     </div>
