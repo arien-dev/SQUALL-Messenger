@@ -1,4 +1,4 @@
-// AegisChat – Web-Push (VAPID + aes128gcm) für Cloudflare Workers
+// SQUALL – Web-Push (VAPID + aes128gcm) für Cloudflare Workers
 
 import { base64UrlToUint8Array, uint8ArrayToBase64Url } from "./lib.js";
 
@@ -35,7 +35,7 @@ async function createVapidJwt(audience, subject, privateKeyB64Url, publicKeyB64U
   const payload = {
     aud: audience,
     exp: Math.floor(Date.now() / 1000) + 12 * 3600,
-    sub: subject || "mailto:admin@aegischat.internal"
+    sub: subject || "mailto:admin@squall.internal"
   };
   const enc = new TextEncoder();
   const headerB64 = uint8ArrayToBase64Url(enc.encode(JSON.stringify(header)));

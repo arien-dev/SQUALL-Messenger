@@ -1,6 +1,8 @@
-# AegisChat – E2EE Messenger auf Cloudflare
+# SQUALL – E2EE Messenger auf Cloudflare
 
-AegisChat ist ein Ende-zu-Ende-verschlüsselter Messenger. Nachrichten werden im Browser mit der Web Crypto API verschlüsselt, **zwingend in Cloudflare D1 gespeichert** und danach in Echtzeit über Durable Objects an den Empfänger zugestellt. Alle Echtzeit- und Datenbankzugriffe laufen vollständig über Cloudflare Workers, Durable Objects und D1.
+<img src="logo-full.png" alt="SQUALL Chat" width="220">
+
+SQUALL ist ein Ende-zu-Ende-verschlüsselter Messenger. Nachrichten werden im Browser mit der Web Crypto API verschlüsselt, **zwingend in Cloudflare D1 gespeichert** und danach in Echtzeit über Durable Objects an den Empfänger zugestellt. Alle Echtzeit- und Datenbankzugriffe laufen vollständig über Cloudflare Workers, Durable Objects und D1.
 
 ## Architektur
 

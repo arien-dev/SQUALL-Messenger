@@ -6,9 +6,10 @@
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
-  <title>AegisChat Encrypted Messenger</title>
+  <title>SQUALL Encrypted Messenger</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="alternate icon" href="/favicon.ico">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="manifest" href="/site.webmanifest">
   <link rel="stylesheet" href="style.css">
   <!-- QR Code Generation & Scanner Libraries -->
@@ -53,7 +54,7 @@
   <div id="global-banner" class="global-banner hidden">
     <div class="banner-content">
       <span id="banner-badge" class="banner-badge">Hinweis</span>
-      <span id="banner-text" class="banner-text">Willkommen bei AegisChat!</span>
+      <span id="banner-text" class="banner-text">Willkommen bei SQUALL!</span>
     </div>
     <button id="close-banner-btn" class="icon-btn banner-close-btn" aria-label="Banner Schließen">&times;</button>
   </div>
@@ -74,10 +75,10 @@
       <section class="auth-intro">
         <div class="auth-intro-head">
           <div class="brand auth-brand">
-            <div class="brand-icon">
-              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="12" r="3"/></svg>
+            <div class="brand-icon brand-icon-logo">
+              <img src="/logo-light.svg" alt="" width="38" height="38">
             </div>
-            <span class="brand-title">AegisChat</span>
+            <span class="brand-title">SQUALL</span>
           </div>
           <h1 class="auth-title">Sicher chatten.<br>Ohne Spuren.</h1>
           <p class="auth-lead">Ende-zu-Ende verschlüsselt – ohne E-Mail, Telefonnummer oder Werbe-Tracking.</p>
@@ -146,7 +147,7 @@
             <div class="form-group">
               <label for="reg-invite-code">Einladungscode</label>
               <div class="input-wrapper">
-                <input type="text" id="reg-invite-code" placeholder="z. B. AEGIS-X7K2M9" autocomplete="off">
+                <input type="text" id="reg-invite-code" placeholder="z. B. SQUALL-X7K2M9" autocomplete="off">
               </div>
             </div>
             <div class="modal-actions-btn">
@@ -590,7 +591,7 @@
           <h4>Globale Banner-Verwaltung</h4>
           <div class="form-group">
             <label for="admin-banner-text">Banner-Text</label>
-            <input type="text" id="admin-banner-text" placeholder="z. B. AegisChat Beta v2.0 Live!..." autocomplete="off">
+            <input type="text" id="admin-banner-text" placeholder="z. B. SQUALL Beta v2.0 Live!..." autocomplete="off">
           </div>
           <div class="admin-banner-row">
             <div class="form-group flex-1">
@@ -708,10 +709,10 @@
     <div class="glass-card modal-card onboarding-card">
       <div class="onboarding-header">
         <div class="brand">
-          <div class="brand-icon">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="12" r="3"/></svg>
+          <div class="brand-icon brand-icon-logo">
+            <img src="/logo-light.svg" alt="" width="38" height="38">
           </div>
-          <span class="brand-title">Willkommen bei AegisChat</span>
+          <span class="brand-title">Willkommen bei SQUALL</span>
         </div>
         <button id="skip-onboarding-btn" class="icon-btn" title="Einführung überspringen">&times;</button>
       </div>
@@ -787,7 +788,7 @@
 
           <div class="form-group" style="margin-top: 10px;">
             <label for="settings-display-name-input">Profilname / Anzeigename</label>
-            <input type="text" id="settings-display-name-input" placeholder="z. B. Alex Aegis" maxlength="40" autocomplete="off">
+            <input type="text" id="settings-display-name-input" placeholder="z. B. Alex" maxlength="40" autocomplete="off">
           </div>
 
           <div class="form-group" style="margin-top: 10px;">
@@ -920,7 +921,7 @@
           </div>
           <div id="ios-pwa-notice" class="settings-info-box hidden" style="margin-top: 8px;">
             <p class="settings-desc" style="margin: 0; font-size: 12px; color: var(--text-bright);">
-              <strong>iOS / Safari Hinweis:</strong> Um Push-Benachrichtigungen auf iOS zu empfangen, füge AegisChat in Safari über das Teilen-Menü (<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align: middle;"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>) <strong>"Zum Home-Bildschirm"</strong> hinzu.
+              <strong>iOS / Safari Hinweis:</strong> Um Push-Benachrichtigungen auf iOS zu empfangen, füge SQUALL in Safari über das Teilen-Menü (<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align: middle;"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>) <strong>"Zum Home-Bildschirm"</strong> hinzu.
             </p>
           </div>
         </div>
@@ -935,7 +936,7 @@
           <div class="form-group" style="margin-bottom: 8px;">
             <label for="stealth-mode-select">Tarnungs-Profil wählen</label>
             <select id="stealth-mode-select" class="sender-dropdown" style="width: 100%;">
-              <option value="off">Deaktiviert (AegisChat Messenger)</option>
+              <option value="off">Deaktiviert (SQUALL Messenger)</option>
               <option value="calculator">Taschenrechner</option>
               <option value="notes">Meine Notizen</option>
             </select>
@@ -1396,7 +1397,7 @@
         </div>
         <h2>Session Gesperrt</h2>
       </div>
-      <p class="modal-subtext" style="margin-bottom: 18px;">AegisChat wurde wegen Inaktivität automatisch gesperrt. Bitte Passwort eingeben um fortzufahren.</p>
+      <p class="modal-subtext" style="margin-bottom: 18px;">SQUALL wurde wegen Inaktivität automatisch gesperrt. Bitte Passwort eingeben um fortzufahren.</p>
       <form id="auto-lock-form" onsubmit="return false;">
         <div class="form-group">
           <input type="password" id="auto-lock-password-input" placeholder="Dein Passwort..." required style="text-align: center;">

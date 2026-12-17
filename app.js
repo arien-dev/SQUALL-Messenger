@@ -1,4 +1,4 @@
-// AegisChat Client Application Logic
+// SQUALL Client Application Logic
 // Zero-Knowledge Architecture & WebCrypto E2EE with Admin Dashboard & Invite System
 
 // Storage Keys
@@ -211,12 +211,12 @@ function isWatermarkEnabled() {
 }
 
 function generateWatermarkText() {
-  if (!currentUser) return 'AEGIS • GESCHÜTZT';
+  if (!currentUser) return 'SQUALL • GESCHÜTZT';
   const now = new Date();
   const dateStr = now.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
   const timeStr = now.toLocaleTimeString('de-DE');
   const number = currentUser.main_number || '--------';
-  return `AEGIS • ${currentUser.username || ''} (ID: ${number}) • ${dateStr} ${timeStr} • VERTRAULICH`;
+  return `SQUALL • ${currentUser.username || ''} (ID: ${number}) • ${dateStr} ${timeStr} • VERTRAULICH`;
 }
 
 function clearWatermarkOverlays() {
@@ -2399,7 +2399,7 @@ function applyStealthMode(mode, showNotification = true) {
     iconLink.href = 'data:image/svg+xml,' + encodeURIComponent(notesSvg);
     if (showNotification) showToast("Stealth-Modus aktiviert (Meine Notizen)");
   } else {
-    document.title = "AegisChat Encrypted Messenger";
+    document.title = "SQUALL Encrypted Messenger";
     iconLink.href = "/favicon.svg";
     if (showNotification) showToast("Stealth-Modus deaktiviert");
   }
@@ -6330,7 +6330,7 @@ async function handleExportKeysBackup() {
     const jwkPriv = await window.crypto.subtle.exportKey("jwk", localKeyPair.privateKey);
 
     const backupData = {
-      app: "AegisChat",
+      app: "SQUALL",
       version: "2.0",
       timestamp: new Date().toISOString(),
       user: currentUser,
@@ -6342,7 +6342,7 @@ async function handleExportKeysBackup() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `aegischat-keys-backup-${currentUser.main_number}.json`;
+    a.download = `squall-keys-backup-${currentUser.main_number}.json`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);

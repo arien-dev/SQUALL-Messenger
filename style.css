@@ -1,5 +1,5 @@
 /* ==========================================================================
-   AegisChat – Apple-HIG inspired design system
+   SQUALL – Apple-HIG inspired design system
    Monochrome (Schwarz/Weiß) + eine Akzentfarbe (System-Blau)
    Folgt dem System-Erscheinungsbild (Light/Dark), Systemschriften, Safe Areas.
    ========================================================================== */
@@ -376,6 +376,19 @@ svg {
   background: var(--label);
   color: var(--bg-page);
   flex-shrink: 0;
+}
+
+.brand-icon.brand-icon-logo {
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  overflow: hidden;
+}
+
+.brand-icon.brand-icon-logo img {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
 .brand-title {

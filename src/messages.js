@@ -1,4 +1,4 @@
-// AegisChat – E2EE-Nachrichtenspeicher (D1), Chat-Retention, Löschen & Realtime-Broadcast
+// SQUALL – E2EE-Nachrichtenspeicher (D1), Chat-Retention, Löschen & Realtime-Broadcast
 
 import { httpError, resolveUserIdFromNumber } from "./lib.js";
 

@@ -1,4 +1,4 @@
-// AegisChat – Durable Object "RealtimeHub"
+// SQUALL – Durable Object "RealtimeHub"
 // Ein Hub pro Nutzer (idFromName("user:" + userId)). Hält die aktiven WebSocket-Verbindungen
 // (Hibernation API) und verteilt Live-Broadcasts, die der Worker nach dem D1-Insert auslöst.
 

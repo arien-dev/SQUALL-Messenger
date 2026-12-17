@@ -1,4 +1,4 @@
-# AegisChat – Cloudflare Workers Konfiguration
+# SQUALL – Cloudflare Workers Konfiguration
 # Worker + Static Assets + D1 (Nachrichten) + Durable Objects (Realtime WebSockets) + R2 (verschlüsselte Medien)
 
 name = "aegis"
@@ -13,7 +13,7 @@ run_worker_first = true
 not_found_handling = "single-page-application"
 
 [vars]
-VAPID_SUBJECT = "mailto:admin@aegischat.internal"
+VAPID_SUBJECT = "mailto:admin@squall.internal"
 
 # D1-Datenbank für alle verschlüsselten Nachrichten, Nutzer, Chats & Retention-Einstellungen
 [[d1_databases]]

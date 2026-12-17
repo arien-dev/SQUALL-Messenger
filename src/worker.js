@@ -1,4 +1,4 @@
-// AegisChat – Cloudflare Worker (API + WebSocket-Einstieg + Static Assets)
+// SQUALL – Cloudflare Worker (API + WebSocket-Einstieg + Static Assets)
 // Nachrichtenfluss: Browser (E2EE) -> Worker -> D1 (Pflicht-Speicherung) -> Durable Object -> Empfänger
 
 import {
@@ -100,7 +100,7 @@ async function buildLinkPreview(rawUrl) {
   if (!isSafePublicHttpUrl(rawUrl)) return { error: "Ungültige oder nicht erlaubte URL.", status: 400 };
   const urlObj = new URL(rawUrl);
   const headers = {
-    "User-Agent": "Mozilla/5.0 (compatible; AegisChatPreview/1.0)",
+    "User-Agent": "Mozilla/5.0 (compatible; SQUALLPreview/1.0)",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.6",
     "Accept-Language": "de-DE,de;q=0.9,en;q=0.6"
   };
@@ -173,7 +173,7 @@ async function geocodeAddress(query) {
   if (q.length < 3) return [];
   const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=3&accept-language=de&q=${encodeURIComponent(q)}`;
   const res = await fetchWithTimeout(url, {
-    headers: { "User-Agent": "AegisChat/3.0 (OpenStreetMap contact search)", "Accept": "application/json" }
+    headers: { "User-Agent": "SQUALL/3.0 (OpenStreetMap contact search)", "Accept": "application/json" }
   }, GEO_LOOKUP_TIMEOUT_MS);
   if (!res.ok) return [];
   const rows = await res.json();
@@ -190,7 +190,7 @@ async function geocodeAddress(query) {
 async function reverseGeocode(lat, lon) {
   const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&accept-language=de&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`;
   const res = await fetchWithTimeout(url, {
-    headers: { "User-Agent": "AegisChat/3.0 (OpenStreetMap contact search)", "Accept": "application/json" }
+    headers: { "User-Agent": "SQUALL/3.0 (OpenStreetMap contact search)", "Accept": "application/json" }
   }, GEO_LOOKUP_TIMEOUT_MS);
   if (!res.ok) return null;
   const row = await res.json();
@@ -346,7 +346,7 @@ async function handleApi(request, env, ctx, url) {
         const targetUserId = await resolveUserIdFromNumber(env, targetUserNumber);
         if (targetUserId) {
           ctx.waitUntil(sendPushNotification(env, targetUserId, {
-            title: "AegisChat Support",
+            title: "SQUALL Support",
             body: "Neue Support-Antwort erhalten",
             type: "message"
           }));
@@ -366,7 +366,7 @@ async function handleApi(request, env, ctx, url) {
     if (method === "POST") {
       const body = await readJsonBody(request);
       const { max_uses, code: customCode } = body;
-      const code = customCode ? customCode.trim().toUpperCase() : "AEGIS-" + Math.random().toString(36).substring(2, 8).toUpperCase();
+      const code = customCode ? customCode.trim().toUpperCase() : "SQUALL-" + Math.random().toString(36).substring(2, 8).toUpperCase();
       const maxUsesNum = typeof max_uses === "number" && max_uses > 0 ? max_uses : 1;
       const nowIso = new Date().toISOString();
       try {
@@ -597,7 +597,7 @@ async function handleApi(request, env, ctx, url) {
     const passkeys = (existing && existing.results) || [];
     const { rpID } = getWebAuthnConfig(env, request);
     const options = await generateRegistrationOptions({
-      rpName: "AegisChat",
+      rpName: "SQUALL",
       rpID,
       userName: profile.username,
       userDisplayName: profile.display_name || profile.username,
@@ -947,7 +947,7 @@ async function handleApi(request, env, ctx, url) {
       }
       const targetUserId = await resolveUserIdFromNumber(env, contact_number);
       if (targetUserId && targetUserId !== auth.user.id) {
-        ctx.waitUntil(sendPushNotification(env, targetUserId, { title: "AegisChat", body: "Neuer Kontakt hat sich verbunden", type: "contact" }));
+        ctx.waitUntil(sendPushNotification(env, targetUserId, { title: "SQUALL", body: "Neuer Kontakt hat sich verbunden", type: "contact" }));
       }
       const row = await env.DB.prepare("SELECT * FROM user_contacts WHERE id = ?").bind(contactId).first();
       return jsonResponse([row]);
@@ -1014,8 +1014,8 @@ async function handleApi(request, env, ctx, url) {
     if (stored.recipientId !== auth.user.id) {
       const isCall = body.type === "call" || body.message_type === "call";
       ctx.waitUntil(sendPushNotification(env, stored.recipientId, isCall
-        ? { title: "AegisChat Anruf", body: "Eingehender Anruf...", type: "call" }
-        : { title: "AegisChat", body: "Neue Nachricht erhalten", type: "message" }));
+        ? { title: "SQUALL Anruf", body: "Eingehender Anruf...", type: "call" }
+        : { title: "SQUALL", body: "Neue Nachricht erhalten", type: "message" }));
     }
     return jsonResponse(stored.message, 201);
   }

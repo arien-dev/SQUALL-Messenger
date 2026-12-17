@@ -1,4 +1,4 @@
-// Service Worker for AegisChat PWA Web Push Notifications & Calls
+// Service Worker for SQUALL PWA Web Push Notifications & Calls
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -15,38 +15,38 @@ self.addEventListener('push', (event) => {
     try {
       data = event.data.json();
     } catch (e) {
-      data = { title: 'AegisChat', body: event.data.text() };
+      data = { title: 'SQUALL', body: event.data.text() };
     }
   }
 
   const notificationType = data.type || 'message';
-  let title = data.title || 'AegisChat';
+  let title = data.title || 'SQUALL';
   let body = data.body || 'Neue Nachricht erhalten';
   let options = {
     body: body,
-    icon: '/favicon.svg',
-    badge: '/favicon.svg',
+    icon: '/icon-192.png',
+    badge: '/icon-192.png',
     data: data
   };
 
   if (notificationType === 'call') {
-    title = data.title || 'AegisChat Anruf';
+    title = data.title || 'SQUALL Anruf';
     body = data.body || 'Eingehender Anruf...';
     options.body = body;
     options.vibrate = [300, 100, 300, 100, 300, 100, 300];
     options.requireInteraction = true;
-    options.tag = 'aegis-call';
+    options.tag = 'squall-call';
     options.renotify = true;
   } else if (notificationType === 'contact') {
-    title = data.title || 'AegisChat';
+    title = data.title || 'SQUALL';
     body = data.body || 'Neuer Kontakt hat sich verbunden';
     options.body = body;
     options.vibrate = [100, 50, 100];
-    options.tag = 'aegis-contact';
+    options.tag = 'squall-contact';
   } else {
     // Standard message
     options.vibrate = [100, 50, 100];
-    options.tag = 'aegis-message';
+    options.tag = 'squall-message';
   }
 
   event.waitUntil(

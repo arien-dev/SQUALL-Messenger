@@ -1,4 +1,4 @@
--- AegisChat – Cloudflare D1 initiales Schema
+-- SQUALL – Cloudflare D1 initiales Schema
 -- Benutzer, Profile, Burner-Nummern, Kontakte, verschlüsselte Nachrichten,
 -- Support-Tickets, Systemeinstellungen, Invite-Codes und Push-Subscriptions.
 
