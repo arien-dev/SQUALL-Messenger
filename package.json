@@ -8,12 +8,20 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "db:migrate:local": "wrangler d1 migrations apply aegis-db --local",
-    "db:migrate:remote": "wrangler d1 migrations apply aegis-db --remote"
+    "db:migrate:remote": "wrangler d1 migrations apply aegis-db --remote",
+    "android:sync": "cap sync android",
+    "android:build": "cd android && ./gradlew assembleDebug",
+    "android:open": "cap open android"
   },
   "dependencies": {
+    "@capacitor/android": "9.2.0",
+    "@capacitor/app": "9.0.2",
+    "@capacitor/core": "9.2.0",
+    "@capacitor/push-notifications": "9.0.2",
     "@simplewebauthn/server": "13.3.0"
   },
   "devDependencies": {
+    "@capacitor/cli": "9.2.0",
     "wrangler": "4.173.1"
   }
 }

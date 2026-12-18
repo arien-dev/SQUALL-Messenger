@@ -113,6 +113,42 @@ async function handleApi(request, env, ctx, url) {
     }
   }
 
+  // ---------- FCM-Push (Android-App) ----------
+  if (pathname === "/api/push/fcm") {
+    const auth = await getAuthUser(env, request);
+    if (!auth) return errorResponse("Nicht autorisiert. Gültiges Token erforderlich.", 401);
+    if (method === "POST") {
+      const body = await readJsonBody(request);
+      const token = typeof body.token === "string" ? body.token.trim() : "";
+      const platform = typeof body.platform === "string" && body.platform.trim() ? body.platform.trim().slice(0, 32) : "android";
+      if (!token || token.length < 20 || token.length > 4096) return errorResponse("Ungültiger FCM-Token.", 400);
+      const nowIso = new Date().toISOString();
+      await env.DB.prepare(
+        `INSERT INTO fcm_tokens (token, user_id, platform, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(token) DO UPDATE SET user_id = excluded.user_id, platform = excluded.platform, updated_at = excluded.updated_at`
+      ).bind(token, auth.user.id, platform, nowIso).run();
+      // Pro Nutzer höchstens 10 Geräte-Tokens behalten (älteste zuerst entfernen).
+      await env.DB.prepare(
+        `DELETE FROM fcm_tokens WHERE user_id = ? AND token NOT IN (
+           SELECT token FROM fcm_tokens WHERE user_id = ? ORDER BY updated_at DESC LIMIT 10
+         )`
+      ).bind(auth.user.id, auth.user.id).run();
+      return jsonResponse({ success: true, fcmConfigured: !!env.FIREBASE_SERVICE_ACCOUNT, updated_at: nowIso });
+    }
+    if (method === "DELETE") {
+      let token = url.searchParams.get("token") || "";
+      if (!token) {
+        try {
+          const body = await readJsonBody(request);
+          token = typeof body.token === "string" ? body.token.trim() : "";
+        } catch (e) {}
+      }
+      if (!token) return errorResponse("token erforderlich.", 400);
+      await env.DB.prepare("DELETE FROM fcm_tokens WHERE token = ? AND user_id = ?").bind(token, auth.user.id).run();
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+  }
+
   // ---------- Admin ----------
   if (pathname === "/api/admin/settings") {
     const adminCtx = await verifyAdminToken(env, getBearerToken(request));
@@ -403,6 +439,7 @@ async function handleApi(request, env, ctx, url) {
       env.DB.prepare("DELETE FROM messages WHERE sender_id = ? OR recipient_id = ?").bind(body.user_id, body.user_id),
       env.DB.prepare("DELETE FROM chat_user_state WHERE user_id = ?").bind(body.user_id),
       env.DB.prepare("DELETE FROM push_subscriptions WHERE user_id = ?").bind(body.user_id),
+      env.DB.prepare("DELETE FROM fcm_tokens WHERE user_id = ?").bind(body.user_id),
       env.DB.prepare("DELETE FROM user_contacts WHERE user_id = ?").bind(body.user_id),
       env.DB.prepare("DELETE FROM disposable_numbers WHERE user_id = ?").bind(body.user_id),
       env.DB.prepare("DELETE FROM support_tickets WHERE user_id = ?").bind(body.user_id),
@@ -793,10 +830,15 @@ async function handleApi(request, env, ctx, url) {
     // 2) Danach Echtzeit-Broadcast über die Durable Objects
     await broadcastToUsers(env, [auth.user.id, stored.recipientId], { type: "message", message: stored.message });
     if (stored.recipientId !== auth.user.id) {
-      const isCall = body.type === "call" || body.message_type === "call";
-      ctx.waitUntil(sendPushNotification(env, stored.recipientId, isCall
-        ? { title: "AegisChat Call", body: "Eingehender verschlüsselter Anruf...", type: "call" }
-        : { title: "AegisChat", body: "Neue verschlüsselte Nachricht erhalten", type: "message" }));
+      const messageType = String(body.message_type || body.type || "message");
+      const isCallOffer = messageType === "call" || messageType === "call-offer";
+      // Übrige Call-Signale (ICE-Kandidaten, Antwort, Auflegen) sollen keine Push-Flut auslösen.
+      const isSilentCallSignal = messageType === "call-signal";
+      if (!isSilentCallSignal) {
+        ctx.waitUntil(sendPushNotification(env, stored.recipientId, isCallOffer
+          ? { title: "AegisChat Call", body: "Eingehender verschlüsselter Anruf...", type: "call" }
+          : { title: "AegisChat", body: "Neue verschlüsselte Nachricht erhalten", type: "message" }));
+      }
     }
     return jsonResponse(stored.message, 201);
   }
@@ -821,6 +863,25 @@ async function handleApi(request, env, ctx, url) {
       return jsonResponse(((res && res.results) || []).map(serializeMessage));
     }
     return errorResponse("room_id oder recipient_number erforderlich.", 400);
+  }
+
+  // ---------- Ausstehende Call-Signale (z. B. nach Kaltstart oder Benachrichtigung) ----------
+  if (pathname === "/api/messages/pending" && method === "GET") {
+    const auth = await getAuthUser(env, request);
+    if (!auth) return errorResponse("Nicht autorisiert. Gültiges Token erforderlich.", 401);
+    const sinceRaw = url.searchParams.get("since");
+    const sinceMs = sinceRaw ? Date.parse(sinceRaw) : NaN;
+    const nowMs = Date.now();
+    const maxAgeMs = 120000;
+    const effectiveSinceMs = Number.isFinite(sinceMs) && sinceMs <= nowMs ? Math.max(sinceMs, nowMs - maxAgeMs) : nowMs - 60000;
+    const sinceIso = new Date(effectiveSinceMs).toISOString();
+    const nowIso = new Date(nowMs).toISOString();
+    const res = await env.DB.prepare(
+      `SELECT * FROM messages
+       WHERE recipient_id = ? AND created_at >= ? AND (expires_at IS NULL OR expires_at > ?)
+       ORDER BY created_at ASC LIMIT 50`
+    ).bind(auth.user.id, sinceIso, nowIso).all();
+    return jsonResponse(((res && res.results) || []).map(serializeMessage));
   }
 
   if (pathname === "/api/messages" && method === "DELETE") {

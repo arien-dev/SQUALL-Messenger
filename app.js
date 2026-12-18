@@ -76,6 +76,16 @@ function getFounderBadgeHtml(username, extraClass = '') {
 let publicBannerConfig = null;
 let vapidPublicKey = null;
 let swRegistration = null;
+let nativePushToken = null;
+let nativePushListenersBound = false;
+let nativeAppListenersBound = false;
+let pendingCallScanInFlight = false;
+const NATIVE_PUSH_ASKED_KEY = 'aegis_native_push_asked';
+const NATIVE_PUSH_DISABLED_KEY = 'aegis_native_push_disabled';
+
+function isNativePushDisabledByUser() {
+  return localStorage.getItem(NATIVE_PUSH_DISABLED_KEY) === '1';
+}
 
 // Privacy & Chat Settings State (Aufbewahrung pro Chat wird in D1 gespeichert)
 let typingTimeout = null;
@@ -995,7 +1005,9 @@ async function sendCallSignalTo(peerNumber, callId, event, payloadData) {
       body: JSON.stringify({
         sender_number: myNumber,
         recipient_number: peerNumber,
-        encrypted_payload: encryptedPayload
+        encrypted_payload: encryptedPayload,
+        // Nur das Offer löst eine Anruf-Benachrichtigung aus; ICE/Antwort/Auflegen bleiben still.
+        message_type: event === 'call-offer' ? 'call-offer' : 'call-signal'
       }),
       // Signal auch bei schnellem Tab-Wechsel / Schließen noch abschicken.
       keepalive: true
@@ -1300,6 +1312,8 @@ function startActiveCallUI() {
     const s = String(callSeconds % 60).padStart(2, '0');
     if (timerEl) timerEl.textContent = `${m}:${s}`;
   }, 1000);
+
+  startNativeCallService(peerDisplayName);
 }
 
 function createVoiceMaskProcessedTrack(stream) {
@@ -1413,6 +1427,7 @@ function cleanupVoiceMasking() {
 }
 
 function cleanupCallState(options = {}) {
+  stopNativeCallService();
   cleanupVoiceMasking();
   stopRingtoneSound();
   clearCallTimeout();
@@ -2025,7 +2040,225 @@ function urlBase64ToUint8Array(base64String) {
   return outputArray;
 }
 
+// --- NATIVE ANDROID-APP (CAPACITOR) ---
+// Die Android-App lädt die gehostete Weboberfläche im WebView. Push läuft dort über FCM,
+// weil Web-Push im Android-WebView nicht verfügbar ist.
+
+function isNativeApp() {
+  try {
+    return !!(window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform());
+  } catch (e) {
+    return false;
+  }
+}
+
+function nativePluginCall(plugin, method, options) {
+  try {
+    const cap = window.Capacitor;
+    if (!cap || typeof cap.nativePromise !== 'function') {
+      return Promise.reject(new Error('Native Brücke nicht verfügbar'));
+    }
+    return cap.nativePromise(plugin, method, options || {});
+  } catch (err) {
+    return Promise.reject(err);
+  }
+}
+
+function nativeAddListener(plugin, eventName, callback) {
+  try {
+    const cap = window.Capacitor;
+    if (!cap || typeof cap.addListener !== 'function') return null;
+    return cap.addListener(plugin, eventName, callback);
+  } catch (err) {
+    console.warn('Native Listener konnte nicht registriert werden:', err);
+    return null;
+  }
+}
+
+let nativePushInfo = null;
+
+async function getNativePushInfo() {
+  if (nativePushInfo) return nativePushInfo;
+  try {
+    const info = await nativePluginCall('AegisNative', 'getInfo', {});
+    nativePushInfo = {
+      pushAvailable: !!(info && info.pushAvailable)
+    };
+  } catch (err) {
+    nativePushInfo = { pushAvailable: false };
+  }
+  return nativePushInfo;
+}
+
+async function syncNativePushToken(token) {
+  if (!token || !accessToken || !currentUser) return;
+  nativePushToken = token;
+  try {
+    const res = await fetch('/api/push/fcm', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${accessToken}`
+      },
+      body: JSON.stringify({ token, platform: 'android' })
+    });
+    if (!res.ok) throw new Error(`Status ${res.status}`);
+    const data = await res.json().catch(() => ({}));
+    if (data && data.fcmConfigured === false) {
+      console.warn('FCM ist auf dem Server noch nicht eingerichtet (FIREBASE_SERVICE_ACCOUNT fehlt).');
+    }
+  } catch (err) {
+    console.warn('Native Push-Token konnte nicht gespeichert werden:', err);
+  }
+}
+
+async function refreshNativePushState(options = {}) {
+  const toggle = document.getElementById('settings-push-toggle');
+  if (!isNativeApp()) return;
+  const info = await getNativePushInfo();
+  if (!info.pushAvailable || isNativePushDisabledByUser()) {
+    if (toggle) toggle.checked = false;
+    return;
+  }
+  try {
+    let perm = await nativePluginCall('PushNotifications', 'checkPermissions', {});
+    const receive = perm && perm.receive;
+    if (receive === 'granted') {
+      if (toggle) toggle.checked = true;
+      await nativePluginCall('PushNotifications', 'register', {});
+      return;
+    }
+    if (options.requestIfNeeded && (receive === 'prompt' || receive === 'prompt-with-rationale')) {
+      if (!localStorage.getItem(NATIVE_PUSH_ASKED_KEY)) {
+        localStorage.setItem(NATIVE_PUSH_ASKED_KEY, '1');
+        perm = await nativePluginCall('PushNotifications', 'requestPermissions', {});
+        if (perm && perm.receive === 'granted') {
+          if (toggle) toggle.checked = true;
+          await nativePluginCall('PushNotifications', 'register', {});
+          return;
+        }
+      }
+    }
+    if (toggle) toggle.checked = false;
+  } catch (err) {
+    console.warn('Native Push-Status konnte nicht geprüft werden:', err);
+    if (toggle) toggle.checked = false;
+  }
+}
+
+async function initNativePush() {
+  if (!isNativeApp()) return;
+  if (!nativePushListenersBound) {
+    nativePushListenersBound = true;
+    nativeAddListener('PushNotifications', 'registration', (token) => {
+      if (token && token.value) syncNativePushToken(token.value);
+    });
+    nativeAddListener('PushNotifications', 'registrationError', (err) => {
+      console.warn('Native Push-Registrierung fehlgeschlagen:', err);
+    });
+    nativeAddListener('PushNotifications', 'pushNotificationReceived', (notification) => {
+      const type = notification && notification.data && notification.data.type;
+      if (type === 'call') showToast('Eingehender Anruf...');
+    });
+    nativeAddListener('PushNotifications', 'pushNotificationActionPerformed', () => {
+      if (!currentUser || !accessToken) return;
+      if (!realtimeManualClose) {
+        const wsOpen = !!(realtimeSocket && realtimeSocket.readyState === WebSocket.OPEN);
+        if (!wsOpen) {
+          realtimeReconnectAttempts = 0;
+          connectRealtimeWebSocket();
+        }
+      }
+      syncChatsAndMessages();
+      processPendingCallSignals();
+    });
+  }
+  await refreshNativePushState({ requestIfNeeded: true });
+}
+
+function initNativeAppLifecycle() {
+  if (!isNativeApp() || nativeAppListenersBound) return;
+  nativeAppListenersBound = true;
+  nativeAddListener('App', 'appStateChange', (state) => {
+    if (!state || !state.isActive) return;
+    if (!currentUser || !accessToken) return;
+    if (!realtimeManualClose) {
+      const wsOpen = !!(realtimeSocket && realtimeSocket.readyState === WebSocket.OPEN);
+      if (!wsOpen) {
+        realtimeReconnectAttempts = 0;
+        connectRealtimeWebSocket();
+      }
+    }
+    syncChatsAndMessages();
+    processPendingCallSignals();
+  });
+}
+
+async function handleNativePushToggle(toggle, isChecked) {
+  const info = await getNativePushInfo();
+  if (!info.pushAvailable) {
+    toggle.checked = false;
+    showToast('Push ist noch nicht eingerichtet. Lege google-services.json in android/app/ und baue die App neu.', true);
+    return;
+  }
+  if (isChecked) {
+    try {
+      let perm = await nativePluginCall('PushNotifications', 'checkPermissions', {});
+      if (!perm || perm.receive !== 'granted') {
+        perm = await nativePluginCall('PushNotifications', 'requestPermissions', {});
+      }
+      if (!perm || perm.receive !== 'granted') {
+        toggle.checked = false;
+        showToast('Benachrichtigungs-Berechtigung verweigert. Aktiviere sie in den Android-Einstellungen.', true);
+        return;
+      }
+      localStorage.removeItem(NATIVE_PUSH_DISABLED_KEY);
+      await nativePluginCall('PushNotifications', 'register', {});
+      showToast('Push-Benachrichtigungen aktiviert!');
+    } catch (err) {
+      toggle.checked = false;
+      showToast(`Push-Aktivierung fehlgeschlagen: ${err && err.message ? err.message : err}`, true);
+    }
+  } else {
+    try {
+      localStorage.setItem(NATIVE_PUSH_DISABLED_KEY, '1');
+      const tokenToRemove = nativePushToken;
+      const authToken = accessToken;
+      nativePushToken = null;
+      if (tokenToRemove && authToken) {
+        await fetch('/api/push/fcm', {
+          method: 'DELETE',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${authToken}`
+          },
+          body: JSON.stringify({ token: tokenToRemove })
+        }).catch(() => {});
+      }
+      await nativePluginCall('PushNotifications', 'unregister', {});
+      showToast('Push-Benachrichtigungen deaktiviert.');
+    } catch (err) {
+      showToast(`Fehler beim Deaktivieren: ${err && err.message ? err.message : err}`, true);
+    }
+  }
+}
+
+// Hält einen laufenden Anruf im Hintergrund am Leben (Vordergrunddienst mit Hinweis-Benachrichtigung).
+function startNativeCallService(peerName) {
+  if (!isNativeApp()) return;
+  nativePluginCall('AegisNative', 'startCallService', {
+    callType: currentCallType === 'video' ? 'video' : 'audio',
+    peerName: peerName || ''
+  }).catch((err) => console.warn('Anrufdienst konnte nicht gestartet werden:', err));
+}
+
+function stopNativeCallService() {
+  if (!isNativeApp()) return;
+  nativePluginCall('AegisNative', 'stopCallService', {}).catch(() => {});
+}
+
 function registerServiceWorker() {
+  if (isNativeApp()) return;
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js')
       .then(reg => {
@@ -2051,7 +2284,22 @@ function checkIosPwaNotice() {
 
 async function checkPushSubscriptionState() {
   const toggle = document.getElementById('settings-push-toggle');
-  if (!toggle || !swRegistration || !swRegistration.pushManager) return;
+  if (!toggle) return;
+  if (isNativeApp()) {
+    const info = await getNativePushInfo();
+    if (!info.pushAvailable || isNativePushDisabledByUser()) {
+      toggle.checked = false;
+      return;
+    }
+    try {
+      const perm = await nativePluginCall('PushNotifications', 'checkPermissions', {});
+      toggle.checked = !!(perm && perm.receive === 'granted');
+    } catch (e) {
+      toggle.checked = false;
+    }
+    return;
+  }
+  if (!swRegistration || !swRegistration.pushManager) return;
 
   try {
     const sub = await swRegistration.pushManager.getSubscription();
@@ -2064,6 +2312,11 @@ async function checkPushSubscriptionState() {
 async function handleTogglePushNotifications(e) {
   const toggle = e.target;
   const isChecked = toggle.checked;
+
+  if (isNativeApp()) {
+    await handleNativePushToggle(toggle, isChecked);
+    return;
+  }
 
   if (!swRegistration || !swRegistration.pushManager) {
     showToast("Push-Benachrichtigungen werden von diesem Browser nicht unterstützt.", true);
@@ -2320,6 +2573,29 @@ function clearSessionData() {
       hangUpCall({ recordEvent: false });
     } catch (e) {
       cleanupCallState({ recordEvent: false });
+    }
+  }
+  // Native Push-Token beim Abmelden vom Server entfernen, solange das Auth-Token noch existiert.
+  if (isNativeApp()) {
+    const tokenToRemove = nativePushToken;
+    const authToken = accessToken;
+    nativePushToken = null;
+    if (tokenToRemove && authToken) {
+      try {
+        fetch('/api/push/fcm', {
+          method: 'DELETE',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${authToken}`
+          },
+          body: JSON.stringify({ token: tokenToRemove }),
+          keepalive: true
+        }).catch(() => {});
+      } catch (e) {}
+    }
+    // Zusätzlich den lokalen FCM-Token verwerfen, damit nach dem Abmelden keine Pushes mehr ankommen.
+    if (tokenToRemove || (nativePushInfo && nativePushInfo.pushAvailable)) {
+      nativePluginCall('PushNotifications', 'unregister', {}).catch(() => {});
     }
   }
   sessionStorage.clear();
@@ -3679,6 +3955,9 @@ async function initMainChatUI() {
   await loadChatOverview();
   startChatSyncLoop();
   checkUrlRouteRedirect();
+  processPendingCallSignals();
+  initNativeAppLifecycle();
+  initNativePush();
 }
 
 // --- GROUP CHAT & P2P FULL MESH CALL LOGIC ---
@@ -5557,7 +5836,10 @@ function startChatSyncLoop() {
   if (!chatSyncVisibilityBound) {
     chatSyncVisibilityBound = true;
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && currentUser && accessToken) syncChatsAndMessages();
+      if (!document.hidden && currentUser && accessToken) {
+        syncChatsAndMessages();
+        processPendingCallSignals();
+      }
     });
   }
   let tick = 0;
@@ -6151,10 +6433,48 @@ function getMyAllNumbers() {
   return list;
 }
 
-async function handleIncomingMessage(record) {
+// Holt kürzlich eingegangene Nachrichten aus D1 und verarbeitet daraus nur Call-Signale.
+// So erscheint ein eingehender Anruf auch nach Kaltstart, Login oder App-Resume,
+// wenn das WebSocket-Offer nicht mehr live zugestellt wird.
+async function processPendingCallSignals() {
+  if (!currentUser || !accessToken || pendingCallScanInFlight) return;
+  if (callPhase !== 'idle' || isCallModalOpen()) return;
+  pendingCallScanInFlight = true;
+  const gen = chatSyncGeneration;
+  const maxAgeMs = CALL_RING_TIMEOUT_MS + 15000;
+  try {
+    const since = new Date(Date.now() - maxAgeMs).toISOString();
+    const res = await fetch(`/api/messages/pending?since=${encodeURIComponent(since)}`, {
+      headers: { 'Authorization': `Bearer ${accessToken}` }
+    });
+    if (!res.ok) return;
+    const records = await res.json();
+    if (!Array.isArray(records)) return;
+    for (const record of records) {
+      if (gen !== chatSyncGeneration || !currentUser || !accessToken) return;
+      if (!record || !record.id || processedMsgIds.has(record.id)) continue;
+      if (record.created_at) {
+        const age = Date.now() - Date.parse(record.created_at);
+        if (Number.isFinite(age) && age > maxAgeMs) continue;
+      }
+      try {
+        await handleIncomingMessage(record, { callSignalsOnly: true });
+      } catch (e) {
+        console.warn('Ausstehendes Call-Signal konnte nicht verarbeitet werden.');
+      }
+    }
+  } catch (e) {
+    // Offline oder Serverfehler: beim nächsten Resume/Tap erneut versuchen.
+  } finally {
+    pendingCallScanInFlight = false;
+  }
+}
+
+async function handleIncomingMessage(record, options = {}) {
   if (!record || !record.id || !currentUser) return;
   if (processedMsgIds.has(record.id)) return;
-  rememberProcessedMessage(record.id);
+  const callSignalsOnly = !!options.callSignalsOnly;
+  if (!callSignalsOnly) rememberProcessedMessage(record.id);
 
   const isOwn = record.sender_id === currentUser.id;
   const peerNumber = isOwn ? record.recipient_number : record.sender_number;
@@ -6185,11 +6505,18 @@ async function handleIncomingMessage(record) {
       const parsed = JSON.parse(decryptedText);
       if (parsed && parsed.type === 'call-signal') {
         if (isOwn) return;
-        await handleIncomingCallSignal(parsed);
+        rememberProcessedMessage(record.id);
+        try {
+          await handleIncomingCallSignal(parsed);
+        } catch (err) {
+          processedMsgIds.delete(record.id);
+          throw err;
+        }
         // Call-Signale sind flüchtig und werden nach der Verarbeitung aus D1 entfernt.
         fetch(`/api/messages?id=${encodeURIComponent(record.id)}`, { method: 'DELETE', headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {} }).catch(() => {});
         return;
       }
+      if (callSignalsOnly) return;
       if (parsed && parsed.type === 'group_chat' && parsed.groupId) {
         if (isOwn) return;
         const groupMsgObj = {
@@ -6212,6 +6539,8 @@ async function handleIncomingMessage(record) {
       if (parsed && parsed.type === 'dummy_traffic') return;
     } catch (e) {}
   }
+
+  if (callSignalsOnly) return;
 
   const myNumbers = getMyAllNumbers();
   const isForMe = isOwn || (record.recipient_id ? record.recipient_id === currentUser.id : myNumbers.includes(record.recipient_number));

@@ -1,6 +1,8 @@
-// AegisChat – Web-Push (VAPID + aes128gcm) für Cloudflare Workers
+// AegisChat – Push-Versand: Web-Push (VAPID + aes128gcm) und FCM HTTP v1 für die Android-App
 
 import { base64UrlToUint8Array, uint8ArrayToBase64Url } from "./lib.js";
+
+// ---------- Web-Push (VAPID) ----------
 
 async function getVapidPrivateKey(privateKeyB64Url, publicKeyB64Url) {
   if (privateKeyB64Url.startsWith("{")) {
@@ -110,8 +112,8 @@ async function encryptWebPushPayload(subscriptionKeys, payloadText) {
   return encryptedBody;
 }
 
-export async function sendPushNotification(env, userId, payloadObj) {
-  if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY || !userId || !env.DB) return;
+async function sendWebPush(env, userId, payloadObj) {
+  if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) return;
   try {
     const res = await env.DB.prepare("SELECT subscription FROM push_subscriptions WHERE user_id = ?").bind(userId).all();
     const rows = (res && res.results) || [];
@@ -148,6 +150,178 @@ export async function sendPushNotification(env, userId, payloadObj) {
       }
     }
   } catch (err) {
-    console.error("sendPushNotification error:", err);
+    console.error("sendWebPush error:", err);
   }
+}
+
+// ---------- FCM (Android-App, HTTP v1) ----------
+
+const FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
+let fcmTokenCache = { accessToken: null, expiresAt: 0, cacheKey: null };
+
+function parseFirebaseServiceAccount(raw) {
+  if (!raw) return null;
+  try {
+    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (!parsed || !parsed.client_email || !parsed.private_key || !parsed.project_id) {
+      console.error("FIREBASE_SERVICE_ACCOUNT unvollständig (project_id, client_email, private_key nötig).");
+      return null;
+    }
+    return parsed;
+  } catch (e) {
+    console.error("FIREBASE_SERVICE_ACCOUNT ist kein gültiges JSON.");
+    return null;
+  }
+}
+
+function pemPrivateKeyToBuffer(pem) {
+  const normalized = String(pem || "").replace(/\\n/g, "\n");
+  const b64 = normalized
+    .replace(/-----BEGIN PRIVATE KEY-----/g, "")
+    .replace(/-----END PRIVATE KEY-----/g, "")
+    .replace(/\s+/g, "");
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes.buffer;
+}
+
+async function getFcmAccessToken(serviceAccount) {
+  const now = Math.floor(Date.now() / 1000);
+  const cacheKey = `${serviceAccount.project_id}:${serviceAccount.client_email}`;
+  if (fcmTokenCache.accessToken && fcmTokenCache.cacheKey === cacheKey && fcmTokenCache.expiresAt > now + 60) {
+    return fcmTokenCache.accessToken;
+  }
+  const enc = new TextEncoder();
+  const headerB64 = uint8ArrayToBase64Url(enc.encode(JSON.stringify({ alg: "RS256", typ: "JWT" })));
+  const payloadB64 = uint8ArrayToBase64Url(enc.encode(JSON.stringify({
+    iss: serviceAccount.client_email,
+    scope: FCM_SCOPE,
+    aud: "https://oauth2.googleapis.com/token",
+    iat: now,
+    exp: now + 3600
+  })));
+  const unsignedToken = `${headerB64}.${payloadB64}`;
+  const privateKey = await crypto.subtle.importKey(
+    "pkcs8",
+    pemPrivateKeyToBuffer(serviceAccount.private_key),
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", privateKey, enc.encode(unsignedToken));
+  const assertion = `${unsignedToken}.${uint8ArrayToBase64Url(new Uint8Array(signature))}`;
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: `grant_type=${encodeURIComponent("urn:ietf:params:oauth:grant-type:jwt-bearer")}&assertion=${encodeURIComponent(assertion)}`
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`OAuth ${res.status}: ${text.slice(0, 200)}`);
+  }
+  const data = await res.json();
+  if (!data || !data.access_token) throw new Error("OAuth-Antwort ohne access_token");
+  const expiresIn = Number(data.expires_in) || 3600;
+  fcmTokenCache = { accessToken: data.access_token, expiresAt: now + expiresIn, cacheKey };
+  return data.access_token;
+}
+
+function buildFcmMessage(token, payloadObj) {
+  const type = payloadObj.type || "message";
+  const isCall = type === "call";
+  const title = payloadObj.title || "AegisChat";
+  const body = payloadObj.body || (isCall ? "Eingehender verschlüsselter Anruf..." : "Neue verschlüsselte Nachricht erhalten");
+  return {
+    message: {
+      token,
+      notification: { title, body },
+      data: { type: String(type) },
+      android: {
+        priority: "high",
+        ttl: isCall ? "60s" : "86400s",
+        notification: {
+          channel_id: isCall ? "aegis_calls" : "aegis_messages",
+          tag: isCall ? "aegis-call" : "aegis-message",
+          notification_priority: isCall ? "PRIORITY_MAX" : "PRIORITY_DEFAULT",
+          visibility: "PUBLIC"
+        }
+      }
+    }
+  };
+}
+
+async function sendFcmPush(env, userId, payloadObj) {
+  const serviceAccount = parseFirebaseServiceAccount(env.FIREBASE_SERVICE_ACCOUNT);
+  if (!serviceAccount) return;
+  try {
+    const res = await env.DB.prepare("SELECT token FROM fcm_tokens WHERE user_id = ?").bind(userId).all();
+    const rows = (res && res.results) || [];
+    if (!rows.length) return;
+    let accessToken;
+    try {
+      accessToken = await getFcmAccessToken(serviceAccount);
+    } catch (err) {
+      console.error("FCM OAuth error:", err);
+      return;
+    }
+    const endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(serviceAccount.project_id)}/messages:send`;
+    const postFcm = (fcmToken) => fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${accessToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(buildFcmMessage(fcmToken, payloadObj))
+    });
+    for (const row of rows) {
+      if (!row.token) continue;
+      try {
+        let fcmRes = await postFcm(row.token);
+        if (fcmRes.status === 401) {
+          // Abgelaufenes oder entzogenes OAuth-Token verwerfen und einmal neu holen.
+          fcmTokenCache = { accessToken: null, expiresAt: 0, cacheKey: null };
+          try {
+            accessToken = await getFcmAccessToken(serviceAccount);
+            fcmRes = await postFcm(row.token);
+          } catch (retryErr) {
+            console.error("FCM OAuth retry error:", retryErr);
+            continue;
+          }
+        }
+        if (fcmRes.ok) continue;
+        const raw = await fcmRes.text().catch(() => "");
+        let errorCode = "";
+        let errorMessage = "";
+        try {
+          const errJson = JSON.parse(raw);
+          const err = (errJson && errJson.error) || {};
+          errorMessage = String(err.message || "");
+          const details = Array.isArray(err.details) ? err.details : [];
+          const detail = details.find((d) => d && d.errorCode);
+          errorCode = detail ? String(detail.errorCode) : String(err.status || "");
+        } catch (e) {}
+        const invalidToken = fcmRes.status === 404 ||
+          errorCode === "UNREGISTERED" ||
+          /registration token|requested entity was not found/i.test(errorMessage);
+        if (invalidToken) {
+          await env.DB.prepare("DELETE FROM fcm_tokens WHERE token = ?").bind(row.token).run();
+        } else {
+          console.error("FCM push error:", fcmRes.status, errorCode, errorMessage.slice(0, 200));
+        }
+      } catch (err) {
+        console.error("FCM delivery error:", err);
+      }
+    }
+  } catch (err) {
+    console.error("sendFcmPush error:", err);
+  }
+}
+
+export async function sendPushNotification(env, userId, payloadObj) {
+  if (!userId || !env.DB) return;
+  const jobs = [];
+  if (env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY) jobs.push(sendWebPush(env, userId, payloadObj));
+  if (env.FIREBASE_SERVICE_ACCOUNT) jobs.push(sendFcmPush(env, userId, payloadObj));
+  if (jobs.length) await Promise.allSettled(jobs);
 }

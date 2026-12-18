@@ -1,0 +1,19 @@
+{
+  "appId": "com.aegischat.app",
+  "appName": "AegisChat",
+  "webDir": "android-web",
+  "server": {
+    "url": "https://squall.arien-dev.de",
+    "errorPath": "index.html",
+    "androidScheme": "https",
+    "cleartext": false,
+    "allowNavigation": [
+      "squall.arien-dev.de"
+    ]
+  },
+  "plugins": {
+    "PushNotifications": {
+      "presentationOptions": ["badge", "sound", "alert"]
+    }
+  }
+}
