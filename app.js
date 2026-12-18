@@ -1,4 +1,4 @@
-// AegisChat Client Application Logic
+// SQUALL Client Application Logic
 // Zero-Knowledge Architecture & WebCrypto E2EE with Admin Dashboard & Invite System
 
 // Storage Keys
@@ -8,6 +8,9 @@ const LOCAL_ONBOARDED_KEY = 'aegis_onboarded_v1';
 const SAVED_LOGIN_KEY = 'aegis_saved_login';
 const PASSKEY_KEY_PREFIX = 'aegis_passkey_key_';
 const TAB_LOCK_DELAY_MS = 30000;
+const PENDING_APP_INTENT_KEY = 'aegis_pending_app_intent';
+const NOTIFICATION_PREVIEW_KEY = 'aegis_notification_preview';
+const PUSH_NOTIFICATION_DEDUPE_MS = 15000;
 
 // App State
 let currentUser = null; // { id, username, main_number }
@@ -50,9 +53,18 @@ let contactHydrationInFlight = false;
 let lastChatListSignature = null;
 let deletedContactNumbers = new Set();
 let unreadCounts = {}; // Kontaktnummer -> Anzahl ungelesener Nachrichten (lokal)
+let deliveredAckQueue = new Set();
+let deliveredAckTimer = null;
+let deliveredAckRetryTimer = null;
+let readAckInFlight = false;
+let readAckQueued = false;
+let processingAppIntent = false;
+let pushSubscriptionActive = false;
 
 // Track processed message IDs to prevent duplicate handling from WebSocket & REST
 const processedMsgIds = new Set();
+// Vom Service Worker per Push weitergemeldete Nachrichten (Deduplizierung gegen WebSocket)
+const pushNotifiedMessageIds = new Map();
 
 // Public System Settings & Invite State
 let publicRequireInviteCode = false;
@@ -86,6 +98,9 @@ const NATIVE_PUSH_DISABLED_KEY = 'aegis_native_push_disabled';
 function isNativePushDisabledByUser() {
   return localStorage.getItem(NATIVE_PUSH_DISABLED_KEY) === '1';
 }
+
+let deferredPwaInstallPrompt = null;
+let pwaAppInstalled = false;
 
 // Privacy & Chat Settings State (Aufbewahrung pro Chat wird in D1 gespeichert)
 let typingTimeout = null;
@@ -214,26 +229,81 @@ async function fetchAndDecryptFileBlob(fileUrl, sharedKey, mimeType) {
   return URL.createObjectURL(blob);
 }
 
-function generateForensicSessionHash() {
-  if (!currentUser) return 'AEGIS-PROTECTED-SESSION';
-  const number = currentUser.main_number || '11111111';
-  const now = new Date();
-  const timeStr = `${now.getHours()}:${now.getMinutes() < 10 ? '0' : ''}${now.getMinutes()}`;
-  return `AEGIS • ID:${number} • ${timeStr} • CONFIDENTIAL`;
+let watermarkTimerInterval = null;
+
+function isWatermarkEnabled() {
+  return localStorage.getItem('aegis_watermark_enabled') === 'true';
 }
 
+function generateWatermarkText() {
+  if (!currentUser) return 'SQUALL • GESCHÜTZT';
+  const now = new Date();
+  const dateStr = now.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  const timeStr = now.toLocaleTimeString('de-DE');
+  const number = currentUser.main_number || '--------';
+  return `SQUALL • ${currentUser.username || ''} (ID: ${number}) • ${dateStr} ${timeStr} • VERTRAULICH`;
+}
+
+function clearWatermarkOverlays() {
+  document.querySelectorAll('.forensic-watermark-overlay').forEach(el => el.remove());
+  if (watermarkTimerInterval) {
+    clearInterval(watermarkTimerInterval);
+    watermarkTimerInterval = null;
+  }
+}
+
+function renderWatermarkOverlay(overlay, text) {
+  if (!overlay) return;
+  const rows = 12;
+  let html = '';
+  for (let i = 0; i < rows; i++) {
+    html += `<span class="watermark-pattern-text" style="grid-row:${Math.floor(i / 3) + 1};grid-column:${(i % 3) + 1};">${escapeHtml(text)}</span>`;
+  }
+  overlay.innerHTML = `<div class="watermark-grid">${html}</div>`;
+}
+
+// Zeigt das Wasserzeichen NUR an, wenn es in den Einstellungen aktiviert wurde.
 function updateForensicWatermarks() {
-  const text = generateForensicSessionHash();
-  const overlays = document.querySelectorAll('.forensic-watermark-overlay');
-  overlays.forEach(overlay => {
-    overlay.innerHTML = '';
-    for (let i = 0; i < 16; i++) {
-      const span = document.createElement('span');
-      span.className = 'watermark-pattern-text';
-      span.textContent = text;
-      overlay.appendChild(span);
+  if (!isWatermarkEnabled() || !currentUser) {
+    clearWatermarkOverlays();
+    return;
+  }
+  const text = generateWatermarkText();
+  let chatOverlay = document.getElementById('chat-watermark-overlay');
+  const wrapper = document.querySelector('.messages-viewport-wrapper');
+  if (wrapper) {
+    if (!chatOverlay) {
+      chatOverlay = document.createElement('div');
+      chatOverlay.id = 'chat-watermark-overlay';
+      chatOverlay.className = 'chat-watermark-overlay forensic-watermark-overlay';
+      wrapper.appendChild(chatOverlay);
     }
-  });
+    renderWatermarkOverlay(chatOverlay, text);
+  }
+  const lightbox = document.getElementById('lightbox-modal');
+  const lightboxOpen = !!(lightbox && !lightbox.classList.contains('hidden'));
+  let lbOverlay = document.getElementById('lightbox-watermark-overlay');
+  if (lightboxOpen) {
+    const lbBody = lightbox.querySelector('.lightbox-body');
+    if (lbBody && !lbOverlay) {
+      lbOverlay = document.createElement('div');
+      lbOverlay.id = 'lightbox-watermark-overlay';
+      lbOverlay.className = 'forensic-watermark-overlay';
+      lbBody.appendChild(lbOverlay);
+    }
+    if (lbOverlay) renderWatermarkOverlay(lbOverlay, text);
+  } else if (lbOverlay) {
+    lbOverlay.remove();
+  }
+  if (!watermarkTimerInterval) {
+    watermarkTimerInterval = setInterval(() => {
+      if (!isWatermarkEnabled() || !currentUser) {
+        clearWatermarkOverlays();
+        return;
+      }
+      updateForensicWatermarks();
+    }, 15000);
+  }
 }
 
 function openLightbox(imgSrc, fileName) {
@@ -249,8 +319,8 @@ function openLightbox(imgSrc, fileName) {
     dlBtn.href = imgSrc;
     dlBtn.download = fileName || 'photo.png';
   }
-  updateForensicWatermarks();
   modal.classList.remove('hidden');
+  updateForensicWatermarks();
 }
 
 function clearSelectedFile() {
@@ -627,7 +697,7 @@ function isCallModalOpen() {
 
 function getCallPeerDisplayName(number) {
   const contact = contacts.find(c => c.number === number);
-  return contact ? (contact.nickname || contact.number) : (number || 'Kontakt');
+  return contact ? (contact.nickname || contact.display_name || contact.username || contact.number) : (number || 'Kontakt');
 }
 
 function generateCallId() {
@@ -1575,6 +1645,177 @@ function escapeHtml(text) {
     .replace(/'/g, "&#039;");
 }
 
+// --- DARSTELLUNG & CHAT-DESIGN (Schriftgröße, Blasengröße, Themes) ---
+let chatDisplayPrefs = { fontSize: 14.5, bubbleSize: 65, theme: 'default', bubbleColor: '' };
+
+function normalizeHexColor(value) {
+  const v = String(value || '').trim();
+  if (/^#[0-9a-f]{6}$/i.test(v)) return v.toLowerCase();
+  if (/^#[0-9a-f]{3}$/i.test(v)) return ('#' + v[1] + v[1] + v[2] + v[2] + v[3] + v[3]).toLowerCase();
+  return null;
+}
+
+function rgbToHex(value) {
+  const m = String(value || '').match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (!m) return normalizeHexColor(value);
+  const toHex = (n) => Math.min(255, Math.max(0, parseInt(n, 10))).toString(16).padStart(2, '0');
+  return `#${toHex(m[1])}${toHex(m[2])}${toHex(m[3])}`;
+}
+
+function getContrastTextColor(hex) {
+  const color = normalizeHexColor(hex) || '#d9fdd3';
+  const r = parseInt(color.slice(1, 3), 16);
+  const g = parseInt(color.slice(3, 5), 16);
+  const b = parseInt(color.slice(5, 7), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.6 ? '#111b21' : '#ffffff';
+}
+
+function loadChatDisplayPrefs() {
+  try {
+    const stored = JSON.parse(localStorage.getItem('aegis_chat_display') || '{}');
+    if (stored && typeof stored === 'object') {
+      chatDisplayPrefs.fontSize = Math.min(22, Math.max(12, Number(stored.fontSize) || 14.5));
+      chatDisplayPrefs.bubbleSize = Math.min(88, Math.max(50, Number(stored.bubbleSize) || 65));
+      chatDisplayPrefs.theme = typeof stored.theme === 'string' && stored.theme ? stored.theme : 'default';
+      chatDisplayPrefs.bubbleColor = normalizeHexColor(stored.bubbleColor) || '';
+    }
+  } catch (e) {}
+  applyChatDisplayPrefs();
+}
+
+function saveChatDisplayPrefs() {
+  try { localStorage.setItem('aegis_chat_display', JSON.stringify(chatDisplayPrefs)); } catch (e) {}
+}
+
+function syncDisplaySettingsControls() {
+  const fontRange = document.getElementById('settings-font-size-range');
+  const fontVal = document.getElementById('settings-font-size-value');
+  const bubbleRange = document.getElementById('settings-bubble-size-range');
+  const bubbleVal = document.getElementById('settings-bubble-size-value');
+  const themeSel = document.getElementById('settings-chat-theme-select');
+  const colorInput = document.getElementById('settings-bubble-color');
+  if (fontRange) fontRange.value = chatDisplayPrefs.fontSize;
+  if (fontVal) fontVal.textContent = `${Number(chatDisplayPrefs.fontSize).toFixed(1)} px`;
+  if (bubbleRange) bubbleRange.value = chatDisplayPrefs.bubbleSize;
+  if (bubbleVal) bubbleVal.textContent = `${Math.round(chatDisplayPrefs.bubbleSize)} %`;
+  if (themeSel) themeSel.value = chatDisplayPrefs.theme || 'default';
+  if (colorInput) {
+    if (chatDisplayPrefs.bubbleColor) {
+      colorInput.value = chatDisplayPrefs.bubbleColor;
+    } else {
+      const shell = document.querySelector('.wa-shell');
+      const computed = shell ? getComputedStyle(shell).getPropertyValue('--wa-own-bubble').trim() : '';
+      colorInput.value = rgbToHex(computed) || '#d9fdd3';
+    }
+  }
+}
+
+function applyChatDisplayPrefs() {
+  const root = document.documentElement;
+  root.style.setProperty('--chat-font-size', `${chatDisplayPrefs.fontSize}px`);
+  root.style.setProperty('--chat-bubble-max-width', `${chatDisplayPrefs.bubbleSize}%`);
+  const shell = document.querySelector('.wa-shell');
+  if (shell) {
+    const theme = chatDisplayPrefs.theme || 'default';
+    shell.setAttribute('data-chat-theme', theme);
+    if (chatDisplayPrefs.bubbleColor) {
+      const textColor = getContrastTextColor(chatDisplayPrefs.bubbleColor);
+      shell.style.setProperty('--wa-own-bubble', chatDisplayPrefs.bubbleColor);
+      shell.style.setProperty('--wa-own-text', textColor);
+      shell.style.setProperty('--wa-own-meta', textColor === '#ffffff' ? 'rgba(255, 255, 255, 0.72)' : 'rgba(17, 27, 33, 0.55)');
+    } else {
+      shell.style.removeProperty('--wa-own-bubble');
+      shell.style.removeProperty('--wa-own-text');
+      shell.style.removeProperty('--wa-own-meta');
+    }
+    const preview = document.getElementById('theme-preview');
+    if (preview) {
+      const cs = getComputedStyle(shell);
+      const own = chatDisplayPrefs.bubbleColor || rgbToHex(cs.getPropertyValue('--wa-own-bubble').trim()) || '#d9fdd3';
+      const ownText = chatDisplayPrefs.bubbleColor ? getContrastTextColor(chatDisplayPrefs.bubbleColor) : (cs.getPropertyValue('--wa-own-text').trim() || '#111b21');
+      preview.style.setProperty('--theme-preview-own', own);
+      preview.style.setProperty('--theme-preview-own-text', ownText);
+    }
+  }
+  syncDisplaySettingsControls();
+}
+
+// --- AVATARE ---
+function isSafeAvatarUrl(url) {
+  const v = String(url || '').trim();
+  if (!v) return false;
+  return /^https?:\/\//i.test(v) || /^data:image\//i.test(v);
+}
+
+function renderAvatarInto(el, name, avatarUrl, fallbackHtml = '') {
+  if (!el) return;
+  if (avatarUrl && isSafeAvatarUrl(avatarUrl)) {
+    el.innerHTML = `<img src="${escapeHtml(avatarUrl)}" alt="" referrerpolicy="no-referrer" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">`;
+  } else if (fallbackHtml) {
+    el.innerHTML = fallbackHtml;
+  } else {
+    el.textContent = String(name || '?').trim().slice(0, 2).toUpperCase() || '?';
+  }
+}
+
+function getContactDisplayName(contact) {
+  if (!contact) return '';
+  return contact.nickname || contact.display_name || contact.username || contact.number || '';
+}
+
+// --- VERBINDUNG PRÜFEN: SICHERHEITSNUMMER & VERIFIZIERUNG ---
+const VERIFICATION_KEY_PREFIX = 'aegis_contact_verifications_';
+
+function getVerificationMap() {
+  if (!currentUser) return {};
+  try {
+    const parsed = JSON.parse(localStorage.getItem(VERIFICATION_KEY_PREFIX + currentUser.id) || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function saveVerificationMap(map) {
+  if (!currentUser) return;
+  try { localStorage.setItem(VERIFICATION_KEY_PREFIX + currentUser.id, JSON.stringify(map)); } catch (e) {}
+}
+
+function getContactSecurityState(contact) {
+  if (!contact || contact.isSupport || !contact.pubKeyB64) return { state: 'unavailable', label: 'Nicht verfügbar' };
+  const stored = getVerificationMap()[String(contact.number)];
+  if (!stored) return { state: 'unverified', label: 'Nicht verifiziert' };
+  if (stored.pubKey === contact.pubKeyB64) return { state: 'verified', label: 'Verifiziert', verifiedAt: stored.verifiedAt || null };
+  return { state: 'changed', label: 'Sicherheitsnummer hat sich geändert' };
+}
+
+async function sha256Hex(text) {
+  const data = new TextEncoder().encode(String(text || ''));
+  const digest = await window.crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function computeSecurityNumber(contact) {
+  const myKey = localPubKeyB64 || '';
+  const peerKey = (contact && contact.pubKeyB64) || '';
+  const canonical = [myKey, peerKey].sort().join('|');
+  const hex = await sha256Hex(canonical);
+  const bytes = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  const groups = [];
+  for (let i = 0; i < 12; i++) {
+    const value = ((bytes[i * 2] << 8) | bytes[i * 2 + 1]) % 100000;
+    groups.push(String(value).padStart(5, '0'));
+  }
+  return groups;
+}
+
+async function getKeyFingerprint(pubKeyB64) {
+  const hex = await sha256Hex(pubKeyB64 || '');
+  return (hex.slice(0, 16).match(/.{1,4}/g) || []).join(' ');
+}
+
 // --- WEBCRYPTO API: ECDH (P-256), PBKDF2 & AES-GCM-256 ---
 
 async function generateEcdhKeyPair() {
@@ -1870,56 +2111,6 @@ function setupDeadMansSwitchActivityListeners() {
   setInterval(checkDeadMansSwitch, 60000);
 }
 
-// --- HIGH-END SECURITY: DYNAMIC WATERMARK (ANTI-LEAK PROTECTION) ---
-
-let watermarkTimerInterval = null;
-
-function isWatermarkEnabled() {
-  return localStorage.getItem('aegis_watermark_enabled') === 'true';
-}
-
-function updateWatermarkUI() {
-  const chatViewport = document.querySelector('.chat-viewport');
-  if (!chatViewport) return;
-
-  let overlay = document.getElementById('chat-watermark-overlay');
-
-  if (!isWatermarkEnabled() || !currentUser) {
-    if (overlay) overlay.remove();
-    if (watermarkTimerInterval) {
-      clearInterval(watermarkTimerInterval);
-      watermarkTimerInterval = null;
-    }
-    return;
-  }
-
-  if (!overlay) {
-    overlay = document.createElement('div');
-    overlay.id = 'chat-watermark-overlay';
-    overlay.className = 'chat-watermark-overlay';
-    const textSpan = document.createElement('div');
-    textSpan.id = 'chat-watermark-text';
-    textSpan.className = 'chat-watermark-text';
-    overlay.appendChild(textSpan);
-    chatViewport.appendChild(overlay);
-  }
-
-  const renderWatermarkText = () => {
-    const textSpan = document.getElementById('chat-watermark-text');
-    if (!textSpan) return;
-    const now = new Date();
-    const dateStr = now.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
-    const timeStr = now.toLocaleTimeString('de-DE');
-    textSpan.textContent = `AEGIS • ${currentUser.username} (ID: ${currentUser.main_number}) • ${dateStr} ${timeStr} • CONFIDENTIAL`;
-  };
-
-  renderWatermarkText();
-
-  if (!watermarkTimerInterval) {
-    watermarkTimerInterval = setInterval(renderWatermarkText, 1000);
-  }
-}
-
 // --- HIGH-END SECURITY: DYNAMIC MESSAGE PADDING & DUMMY TRAFFIC ---
 
 function isMessagePaddingEnabled() {
@@ -2160,8 +2351,9 @@ async function initNativePush() {
       const type = notification && notification.data && notification.data.type;
       if (type === 'call') showToast('Eingehender Anruf...');
     });
-    nativeAddListener('PushNotifications', 'pushNotificationActionPerformed', () => {
+    nativeAddListener('PushNotifications', 'pushNotificationActionPerformed', (action) => {
       if (!currentUser || !accessToken) return;
+      const data = (action && action.notification && action.notification.data) || {};
       if (!realtimeManualClose) {
         const wsOpen = !!(realtimeSocket && realtimeSocket.readyState === WebSocket.OPEN);
         if (!wsOpen) {
@@ -2171,6 +2363,8 @@ async function initNativePush() {
       }
       syncChatsAndMessages();
       processPendingCallSignals();
+      const chatNumber = String(data.chat_number || '').trim();
+      if (data.type !== 'call' && chatNumber) openChatFromNotification(chatNumber);
     });
   }
   await refreshNativePushState({ requestIfNeeded: true });
@@ -2260,7 +2454,7 @@ function stopNativeCallService() {
 function registerServiceWorker() {
   if (isNativeApp()) return;
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js')
+    navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
       .then(reg => {
         swRegistration = reg;
         checkPushSubscriptionState();
@@ -2269,9 +2463,143 @@ function registerServiceWorker() {
   }
 }
 
+// --- PWA INSTALLATION (Home-Bildschirm / Desktop-App) ---
+
+function isIosDevice() {
+  return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+function isPwaStandalone() {
+  try {
+    return window.matchMedia('(display-mode: standalone)').matches ||
+      window.matchMedia('(display-mode: minimal-ui)').matches ||
+      window.matchMedia('(display-mode: window-controls-overlay)').matches ||
+      window.navigator.standalone === true;
+  } catch (e) {
+    return window.navigator.standalone === true;
+  }
+}
+
+function updatePwaInstallUI() {
+  const installed = isPwaStandalone() || pwaAppInstalled;
+  document.body.classList.toggle('pwa-standalone', installed);
+
+  const landingPanel = document.getElementById('pwa-install-panel');
+  if (landingPanel) landingPanel.classList.toggle('hidden', installed);
+
+  const menuInstallBtn = document.getElementById('install-app-btn');
+  if (menuInstallBtn) menuInstallBtn.classList.toggle('hidden', installed);
+
+  const titleEl = document.getElementById('pwa-install-btn-title');
+  const subtitleEl = document.getElementById('pwa-install-btn-subtitle');
+  if (titleEl) {
+    titleEl.textContent = isIosDevice() ? 'Zum Home-Bildschirm hinzufügen' : 'Als App installieren';
+  }
+  if (subtitleEl) {
+    subtitleEl.textContent = isIosDevice()
+      ? 'SQUALL mit eigenem Icon direkt vom Home-Bildschirm starten.'
+      : 'Auf dem Home-Bildschirm öffnen – im Vollbild, ohne Browser-Leiste.';
+  }
+}
+
+function closePwaInstallModal() {
+  const modal = document.getElementById('pwa-install-modal');
+  if (modal) modal.classList.add('hidden');
+}
+
+function openPwaInstallModal() {
+  const modal = document.getElementById('pwa-install-modal');
+  if (!modal) return;
+
+  const isIos = isIosDevice();
+  const isAndroid = /Android/i.test(navigator.userAgent);
+  const iosSteps = document.getElementById('pwa-steps-ios');
+  const androidSteps = document.getElementById('pwa-steps-android');
+  const desktopSteps = document.getElementById('pwa-steps-desktop');
+  if (iosSteps) iosSteps.classList.toggle('hidden', !isIos);
+  if (androidSteps) androidSteps.classList.toggle('hidden', isIos || !isAndroid);
+  if (desktopSteps) desktopSteps.classList.toggle('hidden', isIos || isAndroid);
+
+  modal.classList.remove('hidden');
+}
+
+async function handlePwaInstallClick() {
+  const sidebarDropdown = document.getElementById('sidebar-dropdown');
+  if (sidebarDropdown) sidebarDropdown.classList.add('hidden');
+
+  if (isPwaStandalone() || pwaAppInstalled) return;
+
+  if (deferredPwaInstallPrompt) {
+    const promptEvent = deferredPwaInstallPrompt;
+    deferredPwaInstallPrompt = null;
+    try {
+      promptEvent.prompt();
+      const choice = await promptEvent.userChoice;
+      if (choice && choice.outcome === 'accepted') {
+        showToast('SQUALL wird installiert…');
+      }
+    } catch (e) {
+      openPwaInstallModal();
+    }
+    updatePwaInstallUI();
+    return;
+  }
+
+  openPwaInstallModal();
+}
+
+function initPwaInstall() {
+  window.addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault();
+    deferredPwaInstallPrompt = event;
+    updatePwaInstallUI();
+  });
+
+  window.addEventListener('appinstalled', () => {
+    deferredPwaInstallPrompt = null;
+    pwaAppInstalled = true;
+    updatePwaInstallUI();
+    closePwaInstallModal();
+    showToast('SQUALL wurde auf diesem Gerät installiert.');
+  });
+
+  try {
+    const standaloneMedia = window.matchMedia('(display-mode: standalone)');
+    if (standaloneMedia && typeof standaloneMedia.addEventListener === 'function') {
+      standaloneMedia.addEventListener('change', updatePwaInstallUI);
+    }
+  } catch (e) {}
+
+  window.addEventListener('pageshow', updatePwaInstallUI);
+
+  const installLandingBtn = document.getElementById('pwa-install-btn');
+  if (installLandingBtn) installLandingBtn.addEventListener('click', handlePwaInstallClick);
+  const installMenuBtn = document.getElementById('install-app-btn');
+  if (installMenuBtn) installMenuBtn.addEventListener('click', handlePwaInstallClick);
+
+  ['close-pwa-install-modal-btn', 'pwa-install-modal-close-btn'].forEach((id) => {
+    const btn = document.getElementById(id);
+    if (btn) btn.addEventListener('click', closePwaInstallModal);
+  });
+
+  const installModal = document.getElementById('pwa-install-modal');
+  if (installModal) {
+    installModal.addEventListener('click', (event) => {
+      if (event.target === installModal) closePwaInstallModal();
+    });
+  }
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closePwaInstallModal();
+  });
+
+  updatePwaInstallUI();
+}
+
 function checkIosPwaNotice() {
-  const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
-  const isStandalone = ('standalone' in window.navigator) && window.navigator.standalone;
+  const isIos = isIosDevice();
+  const isStandalone = isPwaStandalone() || pwaAppInstalled;
   const noticeEl = document.getElementById('ios-pwa-notice');
   if (noticeEl) {
     if (isIos && !isStandalone) {
@@ -2282,31 +2610,567 @@ function checkIosPwaNotice() {
   }
 }
 
-async function checkPushSubscriptionState() {
-  const toggle = document.getElementById('settings-push-toggle');
-  if (!toggle) return;
-  if (isNativeApp()) {
-    const info = await getNativePushInfo();
-    if (!info.pushAvailable || isNativePushDisabledByUser()) {
-      toggle.checked = false;
-      return;
+// --- LESEBESTÄTIGUNGEN, BENACHRICHTIGUNGEN & PWA-INTENTS ---
+
+function isReadReceiptsEnabled() {
+  return !userProfile || userProfile.read_receipts_enabled !== false;
+}
+
+function getOwnReceiptState(msgObj) {
+  if (!msgObj || msgObj.type !== 'own') return null;
+  if (msgObj.read_at && isReadReceiptsEnabled()) return 'read';
+  if (msgObj.delivered_at) return 'delivered';
+  return 'sent';
+}
+
+function buildOwnTickHtml(msgObj, isSupportMsg = false) {
+  if (!msgObj || msgObj.type !== 'own') return '';
+  if (isSupportMsg) return '<span class="msg-tick" title="Ticket gesendet">Ticket gesendet</span>';
+  const state = getOwnReceiptState(msgObj);
+  if (state === 'read') return '<span class="msg-tick read" title="Gelesen" aria-label="Gelesen">✓✓</span>';
+  if (state === 'delivered') return '<span class="msg-tick delivered" title="Zugestellt" aria-label="Zugestellt">✓✓</span>';
+  return '<span class="msg-tick sent" title="Gesendet" aria-label="Gesendet">✓</span>';
+}
+
+function getTotalUnreadCount() {
+  return Object.values(unreadCounts).reduce((sum, count) => sum + (Number(count) || 0), 0);
+}
+
+function updateAppBadge() {
+  try {
+    const total = getTotalUnreadCount();
+    if (total > 0) {
+      if (navigator && typeof navigator.setAppBadge === 'function') {
+        Promise.resolve(navigator.setAppBadge(Math.min(total, 9999))).catch(() => {});
+      }
+    } else if (navigator && typeof navigator.clearAppBadge === 'function') {
+      Promise.resolve(navigator.clearAppBadge()).catch(() => {});
     }
-    try {
-      const perm = await nativePluginCall('PushNotifications', 'checkPermissions', {});
-      toggle.checked = !!(perm && perm.receive === 'granted');
-    } catch (e) {
-      toggle.checked = false;
+  } catch (e) {}
+}
+
+function queueDeliveredAck(messageId) {
+  if (!messageId || !accessToken || !currentUser) return;
+  deliveredAckQueue.add(String(messageId));
+  if (deliveredAckTimer) return;
+  deliveredAckTimer = setTimeout(() => {
+    deliveredAckTimer = null;
+    flushDeliveredReceipts();
+  }, 300);
+}
+
+async function flushDeliveredReceipts() {
+  if (!accessToken || !currentUser) return;
+  const ids = [...deliveredAckQueue].slice(0, 100);
+  if (!ids.length) return;
+  ids.forEach(id => deliveredAckQueue.delete(id));
+  try {
+    const res = await fetch('/api/messages/delivered', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${accessToken}` },
+      body: JSON.stringify({ message_ids: ids })
+    });
+    if (!res.ok) throw new Error(`Zustellbestätigung fehlgeschlagen (${res.status})`);
+  } catch (e) {
+    ids.forEach(id => { if (deliveredAckQueue.size < 500) deliveredAckQueue.add(id); });
+    if (!deliveredAckRetryTimer) {
+      deliveredAckRetryTimer = setTimeout(() => {
+        deliveredAckRetryTimer = null;
+        flushDeliveredReceipts();
+      }, 5000);
     }
     return;
   }
-  if (!swRegistration || !swRegistration.pushManager) return;
-
-  try {
-    const sub = await swRegistration.pushManager.getSubscription();
-    toggle.checked = !!sub;
-  } catch (e) {
-    toggle.checked = false;
+  if (deliveredAckQueue.size) {
+    if (!deliveredAckTimer) {
+      deliveredAckTimer = setTimeout(() => {
+        deliveredAckTimer = null;
+        flushDeliveredReceipts();
+      }, 150);
+    }
   }
+}
+
+async function markActiveChatRead() {
+  if (!currentUser || !accessToken || !activeContact || !activeRoomId) return;
+  if (activeGroup || activeContact.isSupport) return;
+  if (document.hidden || !isReadReceiptsEnabled()) return;
+  if (readAckInFlight) {
+    readAckQueued = true;
+    return;
+  }
+  readAckInFlight = true;
+  try {
+    const res = await fetch('/api/messages/read', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${accessToken}` },
+      body: JSON.stringify({ room_id: activeRoomId })
+    });
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (data && data.read_receipts_enabled === false && userProfile && userProfile.read_receipts_enabled !== false) {
+        userProfile.read_receipts_enabled = false;
+        const toggle = document.getElementById('settings-read-receipts-toggle');
+        if (toggle) toggle.checked = false;
+      }
+    }
+  } catch (e) {
+  } finally {
+    readAckInFlight = false;
+    if (readAckQueued) {
+      readAckQueued = false;
+      setTimeout(() => { markActiveChatRead(); }, 120);
+    }
+  }
+}
+
+function findPeerNumberForRoom(roomId) {
+  if (!roomId) return null;
+  if (activeRoomId === roomId && activeContact) return activeContact.number;
+  for (const c of contacts) {
+    if (contactMetaCache[c.number] && contactMetaCache[c.number].room_id === roomId) return c.number;
+  }
+  const chat = chatOverviewCache.find(item => item && item.room_id === roomId);
+  if (chat && chat.peer && chat.peer.main_number) return chat.peer.main_number;
+  return null;
+}
+
+function patchLocalChatMessageReceipt(contactNumber, msgId, patch) {
+  if (!contactNumber || !msgId) return null;
+  const history = getChatHistory(contactNumber);
+  const idx = history.findIndex(m => m && m.id === msgId);
+  if (idx === -1) return null;
+  const next = { ...history[idx] };
+  if (patch.read_at) {
+    next.read_at = next.read_at || patch.read_at;
+    next.delivered_at = next.delivered_at || patch.delivered_at || next.read_at;
+  } else if (patch.delivered_at) {
+    next.delivered_at = next.delivered_at || patch.delivered_at;
+  }
+  history[idx] = next;
+  try { sessionStorage.setItem(SESSION_CHAT_PREFIX + contactNumber, JSON.stringify(history)); } catch (e) {}
+  return next;
+}
+
+function handleMessageReceiptEvent(data) {
+  if (!data || !data.room_id || !Array.isArray(data.message_ids) || !data.message_ids.length) return;
+  const status = data.status === 'read' ? 'read' : 'delivered';
+  const readAt = status === 'read' ? (data.read_at || new Date().toISOString()) : null;
+  const deliveredAt = data.delivered_at || readAt;
+  const peerNumber = findPeerNumberForRoom(data.room_id);
+  let changed = false;
+  data.message_ids.forEach(rawId => {
+    const id = String(rawId);
+    let updatedMsg = null;
+    if (peerNumber) {
+      updatedMsg = patchLocalChatMessageReceipt(peerNumber, id, { read_at: readAt, delivered_at: deliveredAt });
+      if (updatedMsg) changed = true;
+    }
+    const bubble = document.getElementById(`msg-${id}`);
+    if (bubble) {
+      const tick = bubble.querySelector('.msg-tick');
+      const base = updatedMsg || {
+        id,
+        type: 'own',
+        recipient_number: activeContact ? activeContact.number : '',
+        delivered_at: deliveredAt,
+        read_at: readAt
+      };
+      const isSupportMsg = base.recipient_number === '11111111' || base.recipient_number === '00000000';
+      if (tick) tick.outerHTML = buildOwnTickHtml({ ...base, type: 'own' }, isSupportMsg);
+    }
+  });
+  if (changed) renderContacts();
+}
+
+function isNotificationPreviewEnabled() {
+  try { return localStorage.getItem(NOTIFICATION_PREVIEW_KEY) === 'true'; } catch (e) { return false; }
+}
+
+function getNotificationPreviewForMessage(msgObj) {
+  if (!msgObj) return '';
+  const preview = String(getMessagePreviewText(msgObj) || '').replace(/\s+/g, ' ').trim();
+  if (!preview) return '';
+  return preview.length > 140 ? preview.slice(0, 139) + '…' : preview;
+}
+
+async function showLocalMessageNotification(peerNumber, senderName, previewText) {
+  if (!currentUser || !('Notification' in window) || Notification.permission !== 'granted') return;
+  let reg = swRegistration;
+  if (!reg && 'serviceWorker' in navigator) {
+    try { reg = await navigator.serviceWorker.ready; } catch (e) { reg = null; }
+  }
+  if (!reg || typeof reg.showNotification !== 'function') return;
+  const showPreview = isNotificationPreviewEnabled();
+  const title = senderName || 'SQUALL';
+  const body = showPreview && previewText ? previewText : 'Neue Nachricht';
+  const chatTag = peerNumber ? `squall-chat-${peerNumber}` : 'squall-chat-message';
+  try {
+    await reg.showNotification(title, {
+      body,
+      icon: '/icon-192.png',
+      badge: '/icon-192.png',
+      tag: chatTag,
+      renotify: true,
+      lang: 'de',
+      dir: 'auto',
+      vibrate: [100, 50, 100],
+      data: { type: 'message', chat_number: peerNumber || null, url: peerNumber ? `/?chat=${encodeURIComponent(peerNumber)}` : '/' },
+      actions: [{ action: 'open', title: 'Chat öffnen' }]
+    });
+  } catch (e) {}
+}
+
+function rememberPushNotifiedMessage(id) {
+  if (!id) return;
+  const now = Date.now();
+  pushNotifiedMessageIds.set(String(id), now);
+  for (const [key, ts] of pushNotifiedMessageIds) {
+    if (now - ts > PUSH_NOTIFICATION_DEDUPE_MS) pushNotifiedMessageIds.delete(key);
+  }
+}
+
+function consumePushNotifiedMessage(id) {
+  if (!id) return false;
+  const key = String(id);
+  const ts = pushNotifiedMessageIds.get(key);
+  pushNotifiedMessageIds.delete(key);
+  return typeof ts === 'number' && Date.now() - ts <= PUSH_NOTIFICATION_DEDUPE_MS;
+}
+
+function handlePushForwardedToPage(payload) {
+  if (!payload || payload.type !== 'message' || !currentUser) return;
+  const messageId = String(payload.message_id || '').trim();
+  // Hat der WebSocket die Nachricht schon verarbeitet, hat die Seite bereits benachrichtigt.
+  if (messageId && processedMsgIds.has(messageId)) return;
+  if (messageId && pushNotifiedMessageIds.has(messageId)) return;
+  const peerNumber = String(payload.chat_number || '').trim();
+  const isActiveVisible = !!(activeContact && peerNumber && activeContact.number === peerNumber && !document.hidden);
+  if (isActiveVisible) return;
+  if (messageId) rememberPushNotifiedMessage(messageId);
+  const contact = contacts.find(c => c.number === peerNumber);
+  const senderName = (contact && (contact.nickname || contact.display_name || contact.username)) || payload.sender_name || 'SQUALL';
+  showLocalMessageNotification(peerNumber, senderName, '');
+}
+
+function readPendingAppIntent() {
+  try {
+    const raw = sessionStorage.getItem(PENDING_APP_INTENT_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch (e) { return null; }
+}
+
+function writePendingAppIntent(intent) {
+  const clean = {};
+  if (intent && typeof intent === 'object') {
+    ['action', 'chat', 'share', 'id'].forEach(key => {
+      if (typeof intent[key] === 'string' && intent[key].trim()) clean[key] = intent[key].trim();
+    });
+  }
+  try {
+    if (Object.keys(clean).length) sessionStorage.setItem(PENDING_APP_INTENT_KEY, JSON.stringify(clean));
+    else sessionStorage.removeItem(PENDING_APP_INTENT_KEY);
+  } catch (e) {}
+  return Object.keys(clean).length ? clean : null;
+}
+
+function mergePendingAppIntent(patch) {
+  return writePendingAppIntent({ ...(readPendingAppIntent() || {}), ...(patch || {}) });
+}
+
+function clearPendingAppIntent() {
+  try { sessionStorage.removeItem(PENDING_APP_INTENT_KEY); } catch (e) {}
+}
+
+function updateShareTargetPreviewUI() {
+  const box = document.getElementById('share-target-preview');
+  const txt = document.getElementById('share-target-text');
+  const intent = readPendingAppIntent();
+  const share = intent && intent.share ? intent.share : '';
+  if (box) box.classList.toggle('hidden', !share);
+  if (txt) txt.textContent = share ? (share.length > 260 ? share.slice(0, 259) + '…' : share) : '';
+}
+
+function openNewChatModal() {
+  const quickModal = document.getElementById('quick-action-modal');
+  if (quickModal) quickModal.classList.add('hidden');
+  updateShareTargetPreviewUI();
+  const modal = document.getElementById('new-chat-modal');
+  if (!modal) return;
+  modal.classList.remove('hidden');
+  const input = document.getElementById('peer-number-input');
+  if (input) input.focus();
+}
+
+function openNewChatModalWithShare(share) {
+  writePendingAppIntent({ share });
+  openNewChatModal();
+}
+
+function closeNewChatModal(keepShare = false) {
+  const modal = document.getElementById('new-chat-modal');
+  if (modal) modal.classList.add('hidden');
+  if (!keepShare) {
+    const intent = readPendingAppIntent();
+    if (intent) {
+      const rest = { ...intent };
+      delete rest.share;
+      if (rest.action === 'new-chat') delete rest.action;
+      writePendingAppIntent(rest);
+    }
+    updateShareTargetPreviewUI();
+  }
+}
+
+function putShareInComposer(share) {
+  if (!share) return false;
+  if (!activeContact || activeContact.isSupport || activeGroup) return false;
+  const input = document.getElementById('message-input');
+  if (!input) return false;
+  clearPendingAppIntent();
+  input.value = share.replace(/\s*\n+\s*/g, ' ');
+  updateShareTargetPreviewUI();
+  input.focus();
+  showToast('Geteilter Inhalt im Chat eingefügt.');
+  return true;
+}
+
+function deliverPendingShareToComposer() {
+  const intent = readPendingAppIntent();
+  const share = intent && intent.share ? intent.share : '';
+  if (!share) return false;
+  return putShareInComposer(share);
+}
+
+function captureAppIntentFromUrl(urlObj, options = {}) {
+  if (!urlObj) return false;
+  const params = urlObj.searchParams;
+  const patch = {};
+  const action = params.get('action');
+  if (action === 'new-chat' || action === 'settings' || action === 'support') patch.action = action;
+  const chat = (params.get('chat') || '').trim();
+  if (chat) patch.chat = chat.slice(0, 100);
+  const directId = (params.get('id') || '').trim();
+  if (directId) patch.id = directId.slice(0, 100);
+  const shareTitle = (params.get('share_title') || '').trim();
+  const shareText = (params.get('share_text') || '').trim();
+  const shareUrl = (params.get('share_url') || '').trim();
+  if (shareText || shareUrl || shareTitle) {
+    let combined = shareText;
+    if (shareUrl && !combined.includes(shareUrl)) combined = combined ? `${combined}\n${shareUrl}` : shareUrl;
+    if (!combined && shareTitle) combined = shareTitle;
+    combined = combined.trim();
+    if (combined.length > 4000) combined = combined.slice(0, 4000);
+    if (combined) patch.share = combined;
+  }
+  const captured = Object.keys(patch).length > 0;
+  if (captured) mergePendingAppIntent(patch);
+  if (!options.skipClean && urlObj.origin === window.location.origin) {
+    const recognized = ['action', 'chat', 'share_title', 'share_text', 'share_url', 'id'];
+    if (recognized.some(key => params.has(key))) {
+      const clean = new URL(urlObj.href);
+      recognized.forEach(key => clean.searchParams.delete(key));
+      try {
+        history.replaceState(null, '', clean.pathname + (clean.search || '') + (clean.hash || ''));
+      } catch (e) {}
+    }
+  }
+  return captured;
+}
+
+function captureInitialAppIntent() {
+  const u = new URL(window.location.href);
+  if (u.pathname !== '/' && u.pathname !== '/index.html' && u.pathname !== '/support') return;
+  const params = u.searchParams;
+  const hasIntent = ['action', 'chat', 'share_title', 'share_text', 'share_url', 'id'].some(key => params.has(key));
+  if (hasIntent) captureAppIntentFromUrl(u);
+}
+
+function setupLaunchQueue() {
+  if (!('launchQueue' in window) || typeof window.launchQueue.setConsumer !== 'function') return;
+  window.launchQueue.setConsumer(async (launchParams) => {
+    if (!launchParams || !launchParams.targetURL) return;
+    try {
+      const u = new URL(launchParams.targetURL);
+      if (u.origin !== window.location.origin) return;
+      const captured = captureAppIntentFromUrl(u, { skipClean: true });
+      if (captured && currentUser) await processPendingAppIntent();
+    } catch (e) {}
+  });
+}
+
+function setupServiceWorkerMessages() {
+  if (!('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.addEventListener('message', (event) => {
+    const data = event.data;
+    if (!data || typeof data !== 'object') return;
+    if (data.type === 'squall-open-chat') {
+      openChatFromNotification(data.chatNumber || data.chat_number);
+    } else if (data.type === 'squall-push') {
+      handlePushForwardedToPage(data.payload);
+    }
+  });
+}
+
+async function openChatByNumber(rawNumber) {
+  const clean = String(rawNumber || '').trim();
+  if (!clean || !currentUser) return false;
+  if (clean === '11111111' || clean === '00000000' || clean === '111111' || clean === '000000') {
+    openSupportTicketModal();
+    return true;
+  }
+  const settingsModal = document.getElementById('settings-modal');
+  if (settingsModal) settingsModal.classList.add('hidden');
+  const newChatModal = document.getElementById('new-chat-modal');
+  if (newChatModal) newChatModal.classList.add('hidden');
+  let contact = contacts.find(c => c.number === clean || (c.username && c.username.toLowerCase() === clean.toLowerCase()));
+  if (!contact) {
+    try {
+      contact = await addOrResolveContact(clean, { silent: true });
+    } catch (e) {
+      contact = null;
+    }
+  }
+  if (!contact) {
+    showToast('Der Chat aus der Benachrichtigung konnte nicht geöffnet werden.', true);
+    return false;
+  }
+  unmarkContactDeleted(contact.number);
+  selectContact(contact);
+  return true;
+}
+
+async function openChatFromNotification(chatNumber) {
+  const clean = String(chatNumber || '').trim();
+  if (!clean) return;
+  if (!currentUser) {
+    mergePendingAppIntent({ chat: clean });
+    return;
+  }
+  await openChatByNumber(clean);
+}
+
+async function processPendingAppIntent() {
+  if (!currentUser || processingAppIntent) return;
+  const initial = readPendingAppIntent();
+  if (!initial) return;
+  processingAppIntent = true;
+  try {
+    if (initial.chat) {
+      const rest = { ...initial };
+      delete rest.chat;
+      writePendingAppIntent(rest);
+      const opened = await openChatByNumber(initial.chat);
+      if (opened) {
+        deliverPendingShareToComposer();
+        return;
+      }
+    }
+    const intent = readPendingAppIntent();
+    if (!intent) return;
+    if (intent.action === 'settings') {
+      clearPendingAppIntent();
+      openSettingsModal();
+      return;
+    }
+    if (intent.action === 'support') {
+      clearPendingAppIntent();
+      openSupportTicketModal();
+      return;
+    }
+    if (intent.id) {
+      const targetId = intent.id === '111111' || intent.id === '000000' ? '11111111' : intent.id;
+      const rest = { ...intent };
+      delete rest.id;
+      writePendingAppIntent(rest);
+      try {
+        const contact = await addOrResolveContact(targetId, { persist: true, silent: true });
+        if (contact) selectContact(contact);
+      } catch (e) {}
+      return;
+    }
+    if (intent.action === 'new-chat' || intent.share) {
+      const share = intent.share || '';
+      const action = intent.action || '';
+      clearPendingAppIntent();
+      if (share && !action && activeContact && !activeContact.isSupport && !activeGroup) {
+        putShareInComposer(share);
+        return;
+      }
+      if (share) {
+        openNewChatModalWithShare(share);
+        return;
+      }
+      if (action === 'new-chat') {
+        openNewChatModal();
+      }
+      return;
+    }
+    clearPendingAppIntent();
+  } finally {
+    processingAppIntent = false;
+  }
+}
+
+function updatePushStatusUI(subscribed) {
+  const statusEl = document.getElementById('push-status-text');
+  if (!statusEl) return;
+  if (isNativeApp()) {
+    if (subscribed) {
+      statusEl.textContent = 'Push ist auf diesem Gerät aktiv. Benachrichtigungen kommen auch bei geschlossener App an.';
+    } else if (nativePushInfo && !nativePushInfo.pushAvailable) {
+      statusEl.textContent = 'Push ist in dieser Android-App noch nicht eingerichtet.';
+    } else {
+      statusEl.textContent = 'Push ist aus. Aktiviere ihn, um auch bei geschlossener App benachrichtigt zu werden.';
+    }
+    return;
+  }
+  if (!('Notification' in window)) {
+    statusEl.textContent = 'Benachrichtigungen werden von diesem Browser nicht unterstützt.';
+    return;
+  }
+  if (!swRegistration || !swRegistration.pushManager) {
+    statusEl.textContent = 'Push-Benachrichtigungen werden von diesem Browser nicht unterstützt.';
+    return;
+  }
+  if (Notification.permission === 'denied') {
+    statusEl.textContent = 'Benachrichtigungen sind im Browser blockiert. Erlaube sie in den Browser-Einstellungen.';
+    return;
+  }
+  if (subscribed) {
+    statusEl.textContent = 'Push ist auf diesem Gerät aktiv. Benachrichtigungen kommen auch bei geschlossener App an.';
+  } else if (Notification.permission === 'granted') {
+    statusEl.textContent = 'Berechtigung ist erteilt, Push ist aber noch nicht aktiviert. Schalte den Schalter oben ein.';
+  } else {
+    statusEl.textContent = 'Push ist aus. Aktiviere ihn, um auch bei geschlossener App benachrichtigt zu werden.';
+  }
+}
+
+async function checkPushSubscriptionState() {
+  const toggle = document.getElementById('settings-push-toggle');
+  let subscribed = false;
+  if (isNativeApp()) {
+    const info = await getNativePushInfo();
+    if (info.pushAvailable && !isNativePushDisabledByUser()) {
+      try {
+        const perm = await nativePluginCall('PushNotifications', 'checkPermissions', {});
+        subscribed = !!(perm && perm.receive === 'granted');
+      } catch (e) {
+        subscribed = false;
+      }
+    }
+  } else if (swRegistration && swRegistration.pushManager) {
+    try {
+      const sub = await swRegistration.pushManager.getSubscription();
+      subscribed = !!sub;
+    } catch (e) {
+      subscribed = false;
+    }
+  }
+  pushSubscriptionActive = subscribed;
+  if (toggle) toggle.checked = subscribed;
+  updatePushStatusUI(subscribed);
 }
 
 async function handleTogglePushNotifications(e) {
@@ -2315,34 +3179,48 @@ async function handleTogglePushNotifications(e) {
 
   if (isNativeApp()) {
     await handleNativePushToggle(toggle, isChecked);
+    await checkPushSubscriptionState();
     return;
   }
 
   if (!swRegistration || !swRegistration.pushManager) {
     showToast("Push-Benachrichtigungen werden von diesem Browser nicht unterstützt.", true);
     toggle.checked = false;
+    updatePushStatusUI(false);
+    return;
+  }
+  if (!('Notification' in window)) {
+    showToast("Benachrichtigungen werden von diesem Browser nicht unterstützt.", true);
+    toggle.checked = false;
+    updatePushStatusUI(false);
     return;
   }
 
+  toggle.disabled = true;
   if (isChecked) {
     try {
       const permission = await Notification.requestPermission();
       if (permission !== 'granted') {
-        showToast("Benachrichtigungs-Berechtigung verweigert.", true);
+        showToast(permission === 'denied' ? 'Benachrichtigungs-Berechtigung blockiert. Erlaube sie in den Browser-Einstellungen.' : 'Benachrichtigungs-Berechtigung verweigert.', true);
         toggle.checked = false;
+        updatePushStatusUI(false);
         return;
       }
 
       if (!vapidPublicKey) {
         showToast("VAPID Key konnte nicht vom Server geladen werden.", true);
         toggle.checked = false;
+        updatePushStatusUI(false);
         return;
       }
 
-      const subscription = await swRegistration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(vapidPublicKey.trim())
-      });
+      let subscription = await swRegistration.pushManager.getSubscription();
+      if (!subscription) {
+        subscription = await swRegistration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(vapidPublicKey.trim())
+        });
+      }
 
       const res = await fetch('/api/push/subscribe', {
         method: 'POST',
@@ -2354,28 +3232,119 @@ async function handleTogglePushNotifications(e) {
       });
 
       if (res.ok) {
+        pushSubscriptionActive = true;
         showToast("Push-Benachrichtigungen erfolgreich aktiviert!");
+        updatePushStatusUI(true);
       } else {
         throw new Error('Speichern der Subscription fehlgeschlagen.');
       }
     } catch (err) {
       showToast(`Push-Aktivierung fehlgeschlagen: ${err.message}`, true);
+      pushSubscriptionActive = false;
       toggle.checked = false;
+      updatePushStatusUI(false);
+    } finally {
+      toggle.disabled = false;
     }
   } else {
     try {
-      const sub = await swRegistration.pushManager.getSubscription();
-      if (sub) {
-        await sub.unsubscribe();
-      }
       await fetch('/api/push/subscribe', {
         method: 'DELETE',
         headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {}
       });
+      const sub = await swRegistration.pushManager.getSubscription();
+      if (sub) await sub.unsubscribe();
+      pushSubscriptionActive = false;
       showToast("Push-Benachrichtigungen deaktiviert.");
     } catch (err) {
       showToast(`Fehler beim Deaktivieren: ${err.message}`, true);
+    } finally {
+      toggle.disabled = false;
+      updatePushStatusUI(false);
     }
+  }
+}
+
+async function handleSendTestNotification() {
+  if (!('Notification' in window)) {
+    showToast('Benachrichtigungen werden von diesem Browser nicht unterstützt.', true);
+    return;
+  }
+  let permission = Notification.permission;
+  if (permission === 'default') {
+    try { permission = await Notification.requestPermission(); } catch (e) { permission = 'denied'; }
+  }
+  if (permission !== 'granted') {
+    showToast('Benachrichtigungs-Berechtigung nicht erteilt. Erlaube Benachrichtigungen für diese Seite.', true);
+    await checkPushSubscriptionState();
+    return;
+  }
+  let reg = swRegistration;
+  if (!reg && 'serviceWorker' in navigator) {
+    try { reg = await navigator.serviceWorker.ready; } catch (e) { reg = null; }
+  }
+  if (!reg || typeof reg.showNotification !== 'function') {
+    showToast('Test-Benachrichtigung benötigt den Service Worker.', true);
+    return;
+  }
+  try {
+    await reg.showNotification('SQUALL Test-Benachrichtigung', {
+      body: 'Benachrichtigungen funktionieren auf diesem Gerät.',
+      icon: '/icon-192.png',
+      badge: '/icon-192.png',
+      tag: 'squall-test',
+      lang: 'de',
+      data: { type: 'contact', url: '/' },
+      actions: [{ action: 'open', title: 'App öffnen' }]
+    });
+    showToast('Test-Benachrichtigung gesendet.');
+    await checkPushSubscriptionState();
+  } catch (err) {
+    showToast(`Test-Benachrichtigung fehlgeschlagen: ${err.message}`, true);
+  }
+}
+
+function handleToggleNotificationPreview(e) {
+  const enabled = !!e.target.checked;
+  try { localStorage.setItem(NOTIFICATION_PREVIEW_KEY, enabled ? 'true' : 'false'); } catch (err) {}
+  showToast(enabled ? 'Nachrichtenvorschau in Benachrichtigungen aktiviert.' : 'Nachrichtenvorschau deaktiviert.');
+}
+
+async function handleToggleReadReceipts(e) {
+  const toggle = e.target;
+  const enabled = !!toggle.checked;
+  if (!currentUser || !accessToken) {
+    toggle.checked = !enabled;
+    return;
+  }
+  toggle.disabled = true;
+  try {
+    const res = await fetch('/api/profiles/update', {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${accessToken}`
+      },
+      body: JSON.stringify({ read_receipts_enabled: enabled })
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error((data && data.error) || 'Lesebestätigung konnte nicht gespeichert werden.');
+    if (!userProfile) userProfile = {};
+    userProfile.read_receipts_enabled = enabled;
+    await saveSessionData();
+    showToast(enabled
+      ? 'Lesebestätigungen aktiviert.'
+      : 'Lesebestätigungen deaktiviert. Du sendest keine blauen Haken und siehst auch keine von anderen.');
+    if (activeContact && !activeContact.isSupport) {
+      await loadAndRenderChatHistory(activeContact.number, { silent: true });
+    }
+    renderContacts();
+    if (enabled) markActiveChatRead();
+  } catch (err) {
+    toggle.checked = !enabled;
+    showToast(err.message, true);
+  } finally {
+    toggle.disabled = false;
   }
 }
 
@@ -2434,8 +3403,19 @@ function renderGlobalBanner() {
 
 document.addEventListener('DOMContentLoaded', async () => {
   registerServiceWorker();
+  initPwaInstall();
+  setupLaunchQueue();
+  setupServiceWorkerMessages();
+  captureInitialAppIntent();
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && currentUser && accessToken) {
+      flushDeliveredReceipts();
+      markActiveChatRead();
+    }
+  });
   await checkBackendHealth();
   await fetchPublicSettings();
+  loadChatDisplayPrefs();
   initStealthMode();
   checkSessionState();
   if (!currentUser) initAuthUI();
@@ -2475,7 +3455,7 @@ function applyStealthMode(mode, showNotification = true) {
     iconLink.href = 'data:image/svg+xml,' + encodeURIComponent(notesSvg);
     if (showNotification) showToast("Stealth-Modus aktiviert (Meine Notizen)");
   } else {
-    document.title = "AegisChat Encrypted Messenger";
+    document.title = "SQUALL Encrypted Messenger";
     iconLink.href = "/favicon.svg";
     if (showNotification) showToast("Stealth-Modus deaktiviert");
   }
@@ -2643,12 +3623,21 @@ function clearSessionData() {
   lastChatListSignature = null;
   deletedContactNumbers = new Set();
   unreadCounts = {};
+  if (deliveredAckTimer) { clearTimeout(deliveredAckTimer); deliveredAckTimer = null; }
+  if (deliveredAckRetryTimer) { clearTimeout(deliveredAckRetryTimer); deliveredAckRetryTimer = null; }
+  deliveredAckQueue.clear();
+  readAckInFlight = false;
+  readAckQueued = false;
+  try {
+    if (navigator && typeof navigator.clearAppBadge === 'function') Promise.resolve(navigator.clearAppBadge()).catch(() => {});
+  } catch (e) {}
   chatMetaCache = {};
   contactMetaCache = {};
   chatOverviewCache = [];
   activeRoomId = null;
   historyState = { contactNumber: null, hasMore: false, nextBefore: null, loading: false, loaded: false };
   processedMsgIds.clear();
+  pushNotifiedMessageIds.clear();
   viewOnceAckTimers.forEach(t => clearTimeout(t));
   viewOnceAckTimers.clear();
   document.getElementById('landing-page').classList.remove('hidden');
@@ -2690,6 +3679,42 @@ function completeOnboardingTour() {
 }
 
 // --- DOM EVENT LISTENERS ---
+
+function openSettingsModal() {
+  if (!currentUser) return;
+  const mainIdEl = document.getElementById('settings-main-id-display');
+  const unameEl = document.getElementById('settings-username-display');
+  if (mainIdEl) mainIdEl.textContent = currentUser.main_number || '--------';
+  if (unameEl) unameEl.textContent = currentUser.username || '--';
+  if (userProfile) {
+    const dnInput = document.getElementById('settings-display-name-input');
+    const avInput = document.getElementById('settings-avatar-url-input');
+    const shareToggle = document.getElementById('settings-share-profile-toggle');
+    const bioInput = document.getElementById('settings-bio-input');
+    if (dnInput) dnInput.value = userProfile.display_name || '';
+    if (avInput) avInput.value = userProfile.avatar_url || '';
+    if (bioInput) bioInput.value = userProfile.bio || '';
+    if (shareToggle) shareToggle.checked = userProfile.share_profile !== false;
+  }
+  const readReceiptsToggle = document.getElementById('settings-read-receipts-toggle');
+  if (readReceiptsToggle) readReceiptsToggle.checked = isReadReceiptsEnabled();
+  const previewToggle = document.getElementById('settings-notification-preview-toggle');
+  if (previewToggle) previewToggle.checked = isNotificationPreviewEnabled();
+  const wmToggle = document.getElementById('settings-watermark-toggle');
+  if (wmToggle) wmToggle.checked = isWatermarkEnabled();
+  const padToggle = document.getElementById('settings-padding-toggle');
+  if (padToggle) padToggle.checked = isMessagePaddingEnabled();
+  applyChatDisplayPrefs();
+  checkIosPwaNotice();
+  checkPushSubscriptionState();
+  loadPasskeys();
+  loadChatOverview();
+  const stSel = document.getElementById('stealth-mode-select');
+  if (stSel) stSel.value = currentStealthMode;
+  const sidebarDropdown = document.getElementById('sidebar-dropdown');
+  if (sidebarDropdown) sidebarDropdown.classList.add('hidden');
+  document.getElementById('settings-modal').classList.remove('hidden');
+}
 
 function setupEventListeners() {
   // Call PiP toggle
@@ -2771,18 +3796,14 @@ function setupEventListeners() {
   const closeQuickActionBtn = document.getElementById('close-quick-action-modal-btn');
   if (closeQuickActionBtn) closeQuickActionBtn.addEventListener('click', () => document.getElementById('quick-action-modal').classList.add('hidden'));
   const quickNewChatBtn = document.getElementById('quick-new-chat-btn');
-  if (quickNewChatBtn) quickNewChatBtn.addEventListener('click', () => {
-    document.getElementById('quick-action-modal').classList.add('hidden');
-    document.getElementById('new-chat-modal').classList.remove('hidden');
-    document.getElementById('peer-number-input').focus();
-  });
+  if (quickNewChatBtn) quickNewChatBtn.addEventListener('click', () => openNewChatModal());
   const quickSupportBtn = document.getElementById('quick-support-btn');
   if (quickSupportBtn) quickSupportBtn.addEventListener('click', () => {
     document.getElementById('quick-action-modal').classList.add('hidden');
     openSupportTicketModal();
   });
   const closeNewChatBtn = document.getElementById('close-new-chat-modal-btn');
-  if (closeNewChatBtn) closeNewChatBtn.addEventListener('click', () => document.getElementById('new-chat-modal').classList.add('hidden'));
+  if (closeNewChatBtn) closeNewChatBtn.addEventListener('click', () => closeNewChatModal());
   const closeSupportTicketBtn = document.getElementById('close-support-ticket-modal-btn');
   if (closeSupportTicketBtn) closeSupportTicketBtn.addEventListener('click', () => document.getElementById('support-ticket-modal').classList.add('hidden'));
   const submitSupportTicketBtn = document.getElementById('submit-support-ticket-btn');
@@ -2799,11 +3820,15 @@ function setupEventListeners() {
   document.addEventListener('click', (e) => {
     const sidebarDropdown = document.getElementById('sidebar-dropdown');
     const chatOptionsMenu = document.getElementById('chat-options-menu');
+    const attachSheetEl = document.getElementById('attach-sheet');
     if (sidebarDropdown && !sidebarDropdown.contains(e.target) && e.target.id !== 'wa-menu-btn') {
       sidebarDropdown.classList.add('hidden');
     }
     if (chatOptionsMenu && !chatOptionsMenu.contains(e.target) && e.target.id !== 'chat-options-btn') {
       chatOptionsMenu.classList.add('hidden');
+    }
+    if (attachSheetEl && !attachSheetEl.classList.contains('hidden') && !attachSheetEl.contains(e.target) && !(e.target.closest && e.target.closest('#attach-menu-btn'))) {
+      toggleAttachSheet(false);
     }
   });
 
@@ -2881,9 +3906,15 @@ function setupEventListeners() {
 
   document.getElementById('skip-onboarding-btn').addEventListener('click', completeOnboardingTour);
 
-  // Push Notifications toggle
+  // Push Notifications toggle & Optionen
   const pushToggle = document.getElementById('settings-push-toggle');
   if (pushToggle) pushToggle.addEventListener('change', handleTogglePushNotifications);
+  const pushTestBtn = document.getElementById('push-test-btn');
+  if (pushTestBtn) pushTestBtn.addEventListener('click', handleSendTestNotification);
+  const notificationPreviewToggle = document.getElementById('settings-notification-preview-toggle');
+  if (notificationPreviewToggle) notificationPreviewToggle.addEventListener('change', handleToggleNotificationPreview);
+  const readReceiptsToggle = document.getElementById('settings-read-receipts-toggle');
+  if (readReceiptsToggle) readReceiptsToggle.addEventListener('change', handleToggleReadReceipts);
 
   // Stealth Mode Select Listener
   const stealthSelect = document.getElementById('stealth-mode-select');
@@ -2892,31 +3923,7 @@ function setupEventListeners() {
   }
 
   // Settings Modal controls
-  document.getElementById('open-settings-btn').addEventListener('click', () => {
-    if (currentUser) {
-      const mainIdEl = document.getElementById('settings-main-id-display');
-      const unameEl = document.getElementById('settings-username-display');
-      if (mainIdEl) mainIdEl.textContent = currentUser.main_number || '--------';
-      if (unameEl) unameEl.textContent = currentUser.username || '--';
-    }
-    if (userProfile) {
-      const dnInput = document.getElementById('settings-display-name-input');
-      const avInput = document.getElementById('settings-avatar-url-input');
-      const shareToggle = document.getElementById('settings-share-profile-toggle');
-      if (dnInput) dnInput.value = userProfile.display_name || '';
-      if (avInput) avInput.value = userProfile.avatar_url || '';
-      if (shareToggle) shareToggle.checked = userProfile.share_profile !== false;
-    }
-    checkIosPwaNotice();
-    checkPushSubscriptionState();
-    loadPasskeys();
-    loadChatOverview();
-    const stSel = document.getElementById('stealth-mode-select');
-    if (stSel) stSel.value = currentStealthMode;
-    const sidebarDropdown = document.getElementById('sidebar-dropdown');
-    if (sidebarDropdown) sidebarDropdown.classList.add('hidden');
-    document.getElementById('settings-modal').classList.remove('hidden');
-  });
+  document.getElementById('open-settings-btn').addEventListener('click', openSettingsModal);
   document.getElementById('close-settings-modal-btn').addEventListener('click', () => {
     document.getElementById('settings-modal').classList.add('hidden');
   });
@@ -2950,13 +3957,121 @@ function setupEventListeners() {
     document.getElementById('contact-prompt-bar').classList.add('hidden');
   });
 
-  // Nickname Modal
-  document.getElementById('active-user-clickable').addEventListener('click', openNicknameModal);
+  // Kontaktkarte & Nickname Modal
+  document.getElementById('active-user-clickable').addEventListener('click', openContactCard);
+  const editNickHeaderBtn = document.getElementById('edit-nickname-header-btn');
+  if (editNickHeaderBtn) {
+    editNickHeaderBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openNicknameModal();
+    });
+  }
   document.getElementById('close-nickname-modal-btn').addEventListener('click', () => {
     document.getElementById('nickname-modal').classList.add('hidden');
   });
   document.getElementById('save-nickname-btn').addEventListener('click', handleSaveNickname);
   document.getElementById('delete-contact-btn').addEventListener('click', handleDeleteContact);
+
+  // Kontaktkarte: Buttons & Tabs
+  const closeContactCardBtn = document.getElementById('close-contact-card-btn');
+  if (closeContactCardBtn) closeContactCardBtn.addEventListener('click', closeContactCard);
+  const contactCardEditBtn = document.getElementById('contact-card-edit-btn');
+  if (contactCardEditBtn) contactCardEditBtn.addEventListener('click', () => { closeContactCard(); openNicknameModal(); });
+  const contactCardVerifyBtn = document.getElementById('contact-card-verify-btn');
+  if (contactCardVerifyBtn) contactCardVerifyBtn.addEventListener('click', () => openSecurityModal(activeContact));
+  const contactCardCallBtn = document.getElementById('contact-card-call-btn');
+  if (contactCardCallBtn) contactCardCallBtn.addEventListener('click', () => { closeContactCard(); startE2eeCall('audio'); });
+  const contactCardDeleteBtn = document.getElementById('contact-card-delete-btn');
+  if (contactCardDeleteBtn) contactCardDeleteBtn.addEventListener('click', handleDeleteContact);
+  document.querySelectorAll('.contact-tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => renderContactCardTab(btn.dataset.contactTab));
+  });
+  const contactCardModal = document.getElementById('contact-card-modal');
+  if (contactCardModal) contactCardModal.addEventListener('click', (e) => { if (e.target === contactCardModal) closeContactCard(); });
+
+  // Sicherheitsnummer-Modal
+  const closeSecurityBtn = document.getElementById('close-security-modal-btn');
+  if (closeSecurityBtn) closeSecurityBtn.addEventListener('click', closeSecurityModal);
+  const securityCloseBtn = document.getElementById('security-close-btn');
+  if (securityCloseBtn) securityCloseBtn.addEventListener('click', closeSecurityModal);
+  const securityVerifyBtn = document.getElementById('security-verify-btn');
+  if (securityVerifyBtn) securityVerifyBtn.addEventListener('click', toggleSecurityVerification);
+  const securityModal = document.getElementById('security-modal');
+  if (securityModal) securityModal.addEventListener('click', (e) => { if (e.target === securityModal) closeSecurityModal(); });
+
+  // Chat-Optionen: Kontaktinfo & Verbindung prüfen
+  const chatOptionsContactBtn = document.getElementById('chat-options-contact-btn');
+  if (chatOptionsContactBtn) chatOptionsContactBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    document.getElementById('chat-options-menu')?.classList.add('hidden');
+    openContactCard();
+  });
+  const chatOptionsVerifyBtn = document.getElementById('chat-options-verify-btn');
+  if (chatOptionsVerifyBtn) chatOptionsVerifyBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    document.getElementById('chat-options-menu')?.classList.add('hidden');
+    openSecurityModal(activeContact);
+  });
+
+  // Wasserzeichen- & Padding-Schalter (wirken sofort)
+  const watermarkToggle = document.getElementById('settings-watermark-toggle');
+  if (watermarkToggle) {
+    watermarkToggle.addEventListener('change', (e) => {
+      localStorage.setItem('aegis_watermark_enabled', e.target.checked ? 'true' : 'false');
+      updateForensicWatermarks();
+      showToast(e.target.checked ? 'Wasserzeichen aktiviert.' : 'Wasserzeichen deaktiviert.');
+    });
+  }
+  const paddingToggle = document.getElementById('settings-padding-toggle');
+  if (paddingToggle) {
+    paddingToggle.addEventListener('change', (e) => {
+      localStorage.setItem('aegis_padding_enabled', e.target.checked ? 'true' : 'false');
+      showToast(e.target.checked ? 'Nachrichtengröße wird ausgeglichen.' : 'Größenausgleich deaktiviert.');
+    });
+  }
+
+  // Darstellung: Schriftgröße, Blasengröße, Themes & Blasenfarbe
+  const fontRange = document.getElementById('settings-font-size-range');
+  if (fontRange) {
+    fontRange.addEventListener('input', (e) => {
+      chatDisplayPrefs.fontSize = Math.min(22, Math.max(12, parseFloat(e.target.value) || 14.5));
+      saveChatDisplayPrefs();
+      applyChatDisplayPrefs();
+    });
+  }
+  const bubbleRange = document.getElementById('settings-bubble-size-range');
+  if (bubbleRange) {
+    bubbleRange.addEventListener('input', (e) => {
+      chatDisplayPrefs.bubbleSize = Math.min(88, Math.max(50, parseInt(e.target.value, 10) || 65));
+      saveChatDisplayPrefs();
+      applyChatDisplayPrefs();
+    });
+  }
+  const chatThemeSelect = document.getElementById('settings-chat-theme-select');
+  if (chatThemeSelect) {
+    chatThemeSelect.addEventListener('change', (e) => {
+      chatDisplayPrefs.theme = e.target.value || 'default';
+      chatDisplayPrefs.bubbleColor = '';
+      saveChatDisplayPrefs();
+      applyChatDisplayPrefs();
+    });
+  }
+  const bubbleColorInput = document.getElementById('settings-bubble-color');
+  if (bubbleColorInput) {
+    bubbleColorInput.addEventListener('input', (e) => {
+      chatDisplayPrefs.bubbleColor = normalizeHexColor(e.target.value) || '';
+      saveChatDisplayPrefs();
+      applyChatDisplayPrefs();
+    });
+  }
+  const bubbleColorReset = document.getElementById('settings-bubble-color-reset');
+  if (bubbleColorReset) {
+    bubbleColorReset.addEventListener('click', () => {
+      chatDisplayPrefs.bubbleColor = '';
+      saveChatDisplayPrefs();
+      applyChatDisplayPrefs();
+    });
+  }
 
   // Group Room Controls
   const createGroupModalBtn = document.getElementById('create-group-modal-btn');
@@ -3079,15 +4194,31 @@ function setupEventListeners() {
     });
   }
 
-  // File Upload Attachments & Lightbox
-  const attachBtn = document.getElementById('attach-file-btn');
+  // Anhang-Menü (ein Button für Event / Datei-Foto / Standort) & Lightbox
+  const attachMenuBtn = document.getElementById('attach-menu-btn');
+  const attachSheet = document.getElementById('attach-sheet');
   const fileInput = document.getElementById('file-input');
   const cancelFileBtn = document.getElementById('cancel-file-btn');
   const closeLightboxBtn = document.getElementById('close-lightbox-btn');
   const lightboxModal = document.getElementById('lightbox-modal');
 
-  if (attachBtn && fileInput) {
-    attachBtn.addEventListener('click', () => fileInput.click());
+  if (attachMenuBtn) {
+    attachMenuBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleAttachSheet();
+    });
+  }
+  if (attachSheet) {
+    attachSheet.addEventListener('click', (e) => e.stopPropagation());
+  }
+  const attachEventBtn = document.getElementById('attach-event-btn');
+  if (attachEventBtn) attachEventBtn.addEventListener('click', () => { toggleAttachSheet(false); openEventModal(); });
+  const attachFileOptionBtn = document.getElementById('attach-file-option-btn');
+  if (attachFileOptionBtn) attachFileOptionBtn.addEventListener('click', () => { toggleAttachSheet(false); if (fileInput) fileInput.click(); });
+  const attachLocationBtn = document.getElementById('attach-location-btn');
+  if (attachLocationBtn) attachLocationBtn.addEventListener('click', () => { toggleAttachSheet(false); openLocationModal(); });
+
+  if (fileInput) {
     fileInput.addEventListener('change', (e) => {
       const file = e.target.files[0];
       if (file) {
@@ -3104,11 +4235,43 @@ function setupEventListeners() {
   }
 
   if (closeLightboxBtn && lightboxModal) {
-    closeLightboxBtn.addEventListener('click', () => lightboxModal.classList.add('hidden'));
+    closeLightboxBtn.addEventListener('click', () => {
+      lightboxModal.classList.add('hidden');
+      updateForensicWatermarks();
+    });
     lightboxModal.addEventListener('click', (e) => {
-      if (e.target === lightboxModal) lightboxModal.classList.add('hidden');
+      if (e.target === lightboxModal) {
+        lightboxModal.classList.add('hidden');
+        updateForensicWatermarks();
+      }
     });
   }
+
+  // Event-Modal
+  const closeEventBtn = document.getElementById('close-event-modal-btn');
+  if (closeEventBtn) closeEventBtn.addEventListener('click', closeEventModal);
+  const cancelEventBtn = document.getElementById('cancel-event-btn');
+  if (cancelEventBtn) cancelEventBtn.addEventListener('click', closeEventModal);
+  const sendEventBtn = document.getElementById('send-event-btn');
+  if (sendEventBtn) sendEventBtn.addEventListener('click', handleSendEvent);
+  const eventModal = document.getElementById('event-modal');
+  if (eventModal) eventModal.addEventListener('click', (e) => { if (e.target === eventModal) closeEventModal(); });
+
+  // Standort-Modal (OpenStreetMap)
+  const closeLocationBtn = document.getElementById('close-location-modal-btn');
+  if (closeLocationBtn) closeLocationBtn.addEventListener('click', closeLocationModal);
+  const cancelLocationBtn = document.getElementById('cancel-location-btn');
+  if (cancelLocationBtn) cancelLocationBtn.addEventListener('click', closeLocationModal);
+  const locationSearchBtn = document.getElementById('location-search-btn');
+  if (locationSearchBtn) locationSearchBtn.addEventListener('click', handleLocationSearch);
+  const locationSearchInput = document.getElementById('location-search-input');
+  if (locationSearchInput) locationSearchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); handleLocationSearch(); } });
+  const locationMyPosBtn = document.getElementById('location-my-position-btn');
+  if (locationMyPosBtn) locationMyPosBtn.addEventListener('click', handleUseMyLocation);
+  const sendLocationBtn = document.getElementById('send-location-btn');
+  if (sendLocationBtn) sendLocationBtn.addEventListener('click', handleSendLocation);
+  const locationModal = document.getElementById('location-modal');
+  if (locationModal) locationModal.addEventListener('click', (e) => { if (e.target === locationModal) closeLocationModal(); });
 
   // Chat-Aufbewahrung (gilt für den gesamten Chat, wird in D1 gespeichert)
   document.getElementById('self-destruct-select').addEventListener('change', handleChatRetentionSelectChange);
@@ -3151,6 +4314,1108 @@ function setupEventListeners() {
   document.getElementById('mobile-back-btn').addEventListener('click', () => {
     document.getElementById('sidebar').classList.remove('mobile-hidden');
   });
+}
+
+// ==========================================================================
+// ANHANG-MENÜ: EVENT, DATEI/FOTO & STANDORT (OPENSTREETMAP)
+// ==========================================================================
+
+function toggleAttachSheet(forceOpen) {
+  const sheet = document.getElementById('attach-sheet');
+  const btn = document.getElementById('attach-menu-btn');
+  if (!sheet) return;
+  const willOpen = forceOpen !== undefined ? !!forceOpen : sheet.classList.contains('hidden');
+  sheet.classList.toggle('hidden', !willOpen);
+  if (btn) btn.classList.toggle('active', willOpen);
+}
+
+function openEventModal() {
+  const modal = document.getElementById('event-modal');
+  if (!modal) return;
+  document.getElementById('event-title-input').value = '';
+  document.getElementById('event-date-input').value = '';
+  document.getElementById('event-time-input').value = '';
+  document.getElementById('event-location-input').value = '';
+  document.getElementById('event-description-input').value = '';
+  modal.classList.remove('hidden');
+  setTimeout(() => { const el = document.getElementById('event-title-input'); if (el) el.focus(); }, 80);
+}
+
+function closeEventModal() {
+  const modal = document.getElementById('event-modal');
+  if (modal) modal.classList.add('hidden');
+}
+
+function formatEventDate(dateStr) {
+  if (!dateStr) return '';
+  const parts = String(dateStr).split('-').map(Number);
+  if (parts.length !== 3 || parts.some(n => !Number.isFinite(n))) return String(dateStr);
+  const d = new Date(parts[0], parts[1] - 1, parts[2]);
+  if (isNaN(d.getTime())) return String(dateStr);
+  return d.toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' });
+}
+
+function buildEventCardHtml(ev) {
+  const dateStr = formatEventDate(ev.date);
+  const metaParts = [];
+  if (dateStr && ev.time) metaParts.push(`${dateStr} · ${ev.time} Uhr`);
+  else if (dateStr) metaParts.push(dateStr);
+  else if (ev.time) metaParts.push(`${ev.time} Uhr`);
+  if (ev.location) metaParts.push(ev.location);
+  return `<div class="event-card"><div class="event-card-icon"><svg class="ui-icon"><use href="#i-calendar"></use></svg></div><div class="event-card-info"><span class="event-card-title">${escapeHtml(ev.title || 'Event')}</span>${metaParts.length ? `<span class="event-card-meta">${escapeHtml(metaParts.join(' · '))}</span>` : ''}${ev.description ? `<span class="event-card-desc">${escapeHtml(ev.description)}</span>` : ''}</div></div>`;
+}
+
+function buildEventSummaryText(ev) {
+  const parts = [`📅 Event: ${ev.title || 'Event'}`];
+  const dateStr = formatEventDate(ev.date);
+  if (dateStr || ev.time) parts.push([dateStr, ev.time ? `${ev.time} Uhr` : ''].filter(Boolean).join(' '));
+  if (ev.location) parts.push(`Ort: ${ev.location}`);
+  if (ev.description) parts.push(ev.description);
+  return parts.join('\n');
+}
+
+async function handleSendEvent() {
+  const title = document.getElementById('event-title-input').value.trim();
+  const date = document.getElementById('event-date-input').value;
+  const time = document.getElementById('event-time-input').value;
+  const location = document.getElementById('event-location-input').value.trim();
+  const description = document.getElementById('event-description-input').value.trim();
+  if (!title) {
+    showToast('Bitte einen Event-Titel eingeben.', true);
+    return;
+  }
+  if (!date && !time) {
+    showToast('Bitte Datum oder Uhrzeit angeben.', true);
+    return;
+  }
+  if (!activeContact && !activeGroup) {
+    showToast('Bitte zuerst einen Chat auswählen.', true);
+    return;
+  }
+  const payload = { type: 'event', title, date, time, location, description };
+  if (activeGroup) {
+    const ok = await handleSendGroupMessage(buildEventSummaryText(payload));
+    if (ok !== false) closeEventModal();
+    return;
+  }
+  const ok = await sendStructuredPayload(payload);
+  if (ok) closeEventModal();
+}
+
+// --- OpenStreetMap Karten & Standort-Modal ---
+let locationSelection = null;
+let locationSearchResults = [];
+
+function buildOsmEmbedUrl(lat, lon) {
+  const dLat = 0.004;
+  const dLon = 0.006;
+  const bbox = `${(lon - dLon).toFixed(5)},${(lat - dLat).toFixed(5)},${(lon + dLon).toFixed(5)},${(lat + dLat).toFixed(5)}`;
+  return `https://www.openstreetmap.org/export/embed.html?bbox=${encodeURIComponent(bbox)}&layer=mapnik&marker=${encodeURIComponent(`${lat.toFixed(5)},${lon.toFixed(5)}`)}`;
+}
+
+function buildOsmLink(lat, lon) {
+  return `https://www.openstreetmap.org/?mlat=${lat.toFixed(5)}&mlon=${lon.toFixed(5)}#map=16/${lat.toFixed(5)}/${lon.toFixed(5)}`;
+}
+
+function buildMapPreviewHtml(lat, lon, title, address, href) {
+  const link = href || buildOsmLink(lat, lon);
+  return `<a class="msg-map-card" href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer"><div class="msg-map-frame-wrap"><iframe src="${escapeHtml(buildOsmEmbedUrl(lat, lon))}" loading="lazy" tabindex="-1" aria-hidden="true"></iframe><span class="msg-map-overlay-link"></span><span class="msg-map-pin"><svg class="ui-icon" style="width:11px;height:11px;"><use href="#i-pin"></use></svg> OpenStreetMap</span></div><div class="msg-map-caption"><strong>${escapeHtml(title || 'Standort')}</strong>${address ? `<small>${escapeHtml(address)}</small>` : ''}</div></a>`;
+}
+
+function createMapPreviewElement(lat, lon, title, address, href) {
+  const wrap = document.createElement('div');
+  wrap.innerHTML = buildMapPreviewHtml(lat, lon, title, address, href);
+  return wrap.firstElementChild;
+}
+
+function openLocationModal() {
+  const modal = document.getElementById('location-modal');
+  if (!modal) return;
+  locationSelection = null;
+  locationSearchResults = [];
+  document.getElementById('location-search-input').value = '';
+  document.getElementById('location-search-results').innerHTML = '';
+  document.getElementById('location-search-results').classList.add('hidden');
+  document.getElementById('location-preview').innerHTML = '';
+  document.getElementById('location-preview').classList.add('hidden');
+  document.getElementById('location-selected-label').textContent = '';
+  document.getElementById('location-selected-label').classList.add('hidden');
+  document.getElementById('send-location-btn').disabled = true;
+  modal.classList.remove('hidden');
+  setTimeout(() => { const el = document.getElementById('location-search-input'); if (el) el.focus(); }, 80);
+}
+
+function closeLocationModal() {
+  const modal = document.getElementById('location-modal');
+  if (modal) modal.classList.add('hidden');
+}
+
+function selectLocationForSending(loc) {
+  const lat = Number(loc.lat);
+  const lon = Number(loc.lon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+  const label = (loc.label || loc.name || loc.display_name || 'Standort').toString().trim();
+  const address = (loc.address || loc.display_name || '').toString().trim();
+  locationSelection = { lat, lon, label, address: address && address !== label ? address : '' };
+  const preview = document.getElementById('location-preview');
+  preview.innerHTML = `<iframe src="${escapeHtml(buildOsmEmbedUrl(lat, lon))}" loading="lazy" title="OpenStreetMap Vorschau"></iframe>`;
+  preview.classList.remove('hidden');
+  const labelEl = document.getElementById('location-selected-label');
+  labelEl.innerHTML = `<strong>${escapeHtml(locationSelection.label)}</strong>${locationSelection.address ? `<br>${escapeHtml(locationSelection.address)}` : ''}`;
+  labelEl.classList.remove('hidden');
+  document.getElementById('send-location-btn').disabled = false;
+}
+
+async function handleLocationSearch() {
+  const input = document.getElementById('location-search-input');
+  const resultsEl = document.getElementById('location-search-results');
+  const query = input.value.trim();
+  if (query.length < 3) {
+    showToast('Bitte eine Adresse mit mindestens 3 Zeichen eingeben.', true);
+    return;
+  }
+  resultsEl.classList.remove('hidden');
+  resultsEl.innerHTML = '<div class="wa-location-result">Suche Adresse auf OpenStreetMap…</div>';
+  try {
+    const res = await fetch(`/api/geo/search?q=${encodeURIComponent(query)}`, {
+      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {}
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Adresssuche fehlgeschlagen.');
+    locationSearchResults = Array.isArray(data.results) ? data.results : [];
+    if (!locationSearchResults.length) {
+      resultsEl.innerHTML = '<div class="wa-location-result">Keine Adresse gefunden. Versuche es mit Straße, Hausnummer und Stadt.</div>';
+      return;
+    }
+    resultsEl.innerHTML = '';
+    locationSearchResults.forEach((r) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'wa-location-result';
+      btn.textContent = r.display_name || r.name || query;
+      btn.addEventListener('click', () => {
+        selectLocationForSending({ lat: r.lat, lon: r.lon, label: (r.name || r.display_name || query).split(',')[0].trim(), address: r.display_name || '' });
+        resultsEl.querySelectorAll('.wa-location-result').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+      });
+      resultsEl.appendChild(btn);
+    });
+    const first = locationSearchResults[0];
+    if (first) selectLocationForSending({ lat: first.lat, lon: first.lon, label: (first.name || first.display_name || query).split(',')[0].trim(), address: first.display_name || '' });
+  } catch (err) {
+    resultsEl.innerHTML = `<div class="wa-location-result">${escapeHtml(err.message || 'Suche fehlgeschlagen.')}</div>`;
+  }
+}
+
+function handleUseMyLocation() {
+  if (!navigator.geolocation) {
+    showToast('Standortbestimmung wird von diesem Browser nicht unterstützt.', true);
+    return;
+  }
+  const btn = document.getElementById('location-my-position-btn');
+  if (btn) { btn.disabled = true; }
+  showToast('Standort wird ermittelt…');
+  navigator.geolocation.getCurrentPosition(async (pos) => {
+    const lat = pos.coords.latitude;
+    const lon = pos.coords.longitude;
+    let label = 'Mein Standort';
+    let address = `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
+    try {
+      const res = await fetch(`/api/geo/reverse?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`, {
+        headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {}
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data) {
+          label = data.name || 'Mein Standort';
+          address = data.display_name || address;
+        }
+      }
+    } catch (e) {}
+    selectLocationForSending({ lat, lon, label, address });
+    document.getElementById('location-search-results').classList.add('hidden');
+    if (btn) btn.disabled = false;
+  }, (err) => {
+    if (btn) btn.disabled = false;
+    const msg = (err && err.code === 1) ? 'Standortzugriff wurde verweigert.' : 'Standort konnte nicht ermittelt werden.';
+    showToast(msg, true);
+  }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
+}
+
+async function handleSendLocation() {
+  if (!activeContact && !activeGroup) {
+    showToast('Bitte zuerst einen Chat auswählen.', true);
+    return;
+  }
+  if (!locationSelection) {
+    const query = document.getElementById('location-search-input').value.trim();
+    if (query.length >= 3) {
+      await handleLocationSearch();
+    }
+  }
+  if (!locationSelection) {
+    showToast('Bitte zuerst eine Adresse suchen oder deinen Standort verwenden.', true);
+    return;
+  }
+  const payload = {
+    type: 'location',
+    lat: locationSelection.lat,
+    lon: locationSelection.lon,
+    label: locationSelection.label,
+    address: locationSelection.address
+  };
+  if (activeGroup) {
+    const text = `📍 Standort: ${payload.label}${payload.address ? ' – ' + payload.address : ''}\n${buildOsmLink(payload.lat, payload.lon)}`;
+    const ok = await handleSendGroupMessage(text);
+    if (ok !== false) closeLocationModal();
+    return;
+  }
+  const ok = await sendStructuredPayload(payload);
+  if (ok) closeLocationModal();
+}
+
+// --- Verschlüsseltes Senden strukturierter Nachrichten ---
+async function ensureActivePeerSharedKey() {
+  if (!activeContact) throw new Error('Kein Kontakt ausgewählt.');
+  if (!activeContact.sharedKey) {
+    if (activeContact.pubKeyB64) {
+      const peerKey = await importPublicKey(activeContact.pubKeyB64);
+      activeContact.sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerKey);
+    } else {
+      throw new Error('Kein Schlüssel für diesen Kontakt vorhanden. Bitte Kontakt erneut hinzufügen.');
+    }
+  }
+  return activeContact.sharedKey;
+}
+
+async function sendStructuredPayload(payloadObj) {
+  if (!activeContact || activeContact.isSupport) {
+    showToast('Bitte zuerst einen Chat auswählen.', true);
+    return false;
+  }
+  try {
+    const sharedKey = await ensureActivePeerSharedKey();
+    const senderNumber = (document.getElementById('send-as-select') && document.getElementById('send-as-select').value) || (currentUser ? currentUser.main_number : '00000000');
+    const recipientNumber = activeContact.number;
+    const payloadText = JSON.stringify(payloadObj);
+    const encryptedPayloadStr = await encryptPayload(payloadText, sharedKey);
+    const res = await fetch('/api/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {})
+      },
+      body: JSON.stringify({
+        sender_id: currentUser ? currentUser.id : null,
+        sender_number: senderNumber,
+        recipient_number: recipientNumber,
+        encrypted_payload: encryptedPayloadStr
+      })
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      let errJson = {};
+      if (errText) { try { errJson = JSON.parse(errText); } catch (e) {} }
+      throw new Error(errJson.error || errJson.message || `Fehler beim Senden (${res.status}).`);
+    }
+    const savedMsg = await res.json();
+    registerOwnSavedMessage(savedMsg, payloadText, recipientNumber, senderNumber);
+    playSoundFeedback('send');
+    return true;
+  } catch (err) {
+    showToast(err.message, true);
+    return false;
+  }
+}
+
+// ==========================================================================
+// URL-VORSCHAU, OPENSTREETMAP-ADRESSVORSCHAU & LINK-ERKENNUNG
+// ==========================================================================
+
+const linkPreviewCache = new Map();
+const addressGeocodeCache = new Map();
+
+function escapeHtmlWithLinks(text) {
+  const raw = String(text || '');
+  const re = /\b(?:https?:\/\/|www\.)[^\s<>"']+/gi;
+  let out = '';
+  let last = 0;
+  let m;
+  while ((m = re.exec(raw))) {
+    let url = m[0];
+    let trailing = '';
+    while (/[.,;:!?)]$/.test(url)) {
+      trailing = url.slice(-1) + trailing;
+      url = url.slice(0, -1);
+    }
+    out += escapeHtml(raw.slice(last, m.index));
+    const href = url.startsWith('www.') ? `https://${url}` : url;
+    out += `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url)}</a>${escapeHtml(trailing)}`;
+    last = m.index + m[0].length;
+  }
+  out += escapeHtml(raw.slice(last));
+  return out;
+}
+
+function extractUrls(text) {
+  const raw = String(text || '');
+  const re = /\b(?:https?:\/\/|www\.)[^\s<>"']+/gi;
+  const urls = [];
+  let m;
+  while ((m = re.exec(raw))) {
+    let url = m[0];
+    while (/[.,;:!?)]$/.test(url)) url = url.slice(0, -1);
+    if (url) urls.push(url.startsWith('www.') ? `https://${url}` : url);
+  }
+  return [...new Set(urls)];
+}
+
+function parseMapCoordsFromUrl(urlStr) {
+  try {
+    const full = /^https?:\/\//i.test(urlStr) ? urlStr : `https://${urlStr}`;
+    const u = new URL(full);
+    const host = u.hostname.toLowerCase();
+    const isMapHost = /(^|\.)openstreetmap\.org$|(^|\.)osm\.org$|(^|\.)google\.[a-z.]+$|(^|\.)maps\.apple\.com$|(^|\.)bing\.com$/i.test(host) || /(^|\.)maps\.google\./i.test(host);
+    if (!isMapHost) return null;
+    if (/google/i.test(host) && !/\/maps/i.test(u.pathname) && !/(maps\.google\.)/i.test(host) && !u.search) return null;
+    let lat = null;
+    let lon = null;
+    const decodedHref = decodeURIComponent(u.href);
+    let m = (u.hash || '').match(/map=\d+(?:\.\d+)?\/(-?\d+(?:\.\d+)?)\/(-?\d+(?:\.\d+)?)/);
+    if (m) { lat = parseFloat(m[1]); lon = parseFloat(m[2]); }
+    if (lat === null || lon === null) {
+      const mLat = u.search.match(/[?&](?:mlat|lat|latitude)=(-?\d+(?:\.\d+)?)/);
+      const mLon = u.search.match(/[?&](?:mlon|lon|longitude)=(-?\d+(?:\.\d+)?)/);
+      if (mLat && mLon) { lat = parseFloat(mLat[1]); lon = parseFloat(mLon[1]); }
+    }
+    if (lat === null || lon === null) {
+      m = decodedHref.match(/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/);
+      if (m) { lat = parseFloat(m[1]); lon = parseFloat(m[2]); }
+    }
+    if (lat === null || lon === null) {
+      m = decodedHref.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/);
+      if (m) { lat = parseFloat(m[1]); lon = parseFloat(m[2]); }
+    }
+    if (lat === null || lon === null) {
+      m = decodeURIComponent(u.search).match(/[?&](?:q|query|ll|sll|center)=(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
+      if (m) { lat = parseFloat(m[1]); lon = parseFloat(m[2]); }
+    }
+    if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+      return { lat, lon };
+    }
+  } catch (e) {}
+  return null;
+}
+
+function detectAddressQuery(text) {
+  const clean = String(text || '').trim();
+  if (!clean || clean.length < 6 || clean.length > 200) return null;
+  if (/https?:\/\/|www\./i.test(clean) || clean.includes('\n')) return null;
+  const coord = clean.match(/^(-?\d{1,2}\.\d{3,})\s*[,;]\s*(-?\d{1,3}\.\d{3,})$/);
+  if (coord) {
+    const lat = parseFloat(coord[1]);
+    const lon = parseFloat(coord[2]);
+    if (Math.abs(lat) <= 90 && Math.abs(lon) <= 180) return { query: clean, coords: { lat, lon } };
+    return null;
+  }
+  const plzRe = /\b\d{5}\s+[A-ZÄÖÜ][\p{L}\-]+/u;
+  const streetMatch = clean.match(/\b[A-ZÄÖÜ][\p{L}.\-]*(?:stra(?:ß|ss)e|str\.|weg|allee|platz|gasse|ring|damm|ufer|steig)\s+\d+[a-zA-Z]?(?:\s*,\s*\d{5}\s+[A-ZÄÖÜ][\p{L}\-]+)?/iu);
+  const plzMatch = clean.match(plzRe);
+  const hasStreet = !!streetMatch;
+  const hasPlz = !!plzMatch;
+  const words = clean.split(/\s+/).length;
+  // Ort nach dem Straßenteil, z. B. "Alexanderplatz 1, Berlin" (nur kurze, großgeschriebene Ortsangabe).
+  let locality = '';
+  if (streetMatch) {
+    const afterStreet = clean.slice(streetMatch.index + streetMatch[0].length);
+    const locMatch = afterStreet.match(/^\s*,\s*([A-ZÄÖÜ][\p{L}.\-]+(?:\s+[A-ZÄÖÜ][\p{L}.\-]+){0,3})(?=\s*(?:,|$))/u);
+    if (locMatch) locality = locMatch[1].trim();
+  }
+  // Einfache Ortsangabe mit Komma, z. B. "Eiffelturm, Paris".
+  const commaPlaceRe = /^[A-ZÄÖÜ][\p{L}.\-]+(?:\s+[A-ZÄÖÜ][\p{L}.\-]+){0,3}(?:,\s*[A-ZÄÖÜ][\p{L}.\-]+(?:\s+[A-ZÄÖÜ][\p{L}.\-]+){0,3})+$/u;
+  const looksLikeAddress = (hasStreet && (hasPlz || locality !== '' || words <= 5)) || (hasPlz && words <= 12);
+  const looksLikePlace = !hasStreet && !hasPlz && commaPlaceRe.test(clean);
+  if (!looksLikeAddress && !looksLikePlace) return null;
+  let query = clean;
+  if (streetMatch) {
+    query = streetMatch[0].trim();
+    if (!/\d{5}/.test(query)) {
+      if (plzMatch && !query.includes(plzMatch[0])) {
+        query = `${query}, ${plzMatch[0].trim()}`;
+      } else if (locality) {
+        query = `${query}, ${locality}`;
+      }
+    }
+  } else if (plzMatch) {
+    query = plzMatch[0].trim();
+  }
+  return { query: query.replace(/\s+/g, ' ').slice(0, 180) };
+}
+
+async function fetchLinkPreview(rawUrl) {
+  if (linkPreviewCache.has(rawUrl)) return linkPreviewCache.get(rawUrl);
+  try {
+    const res = await fetch(`/api/link-preview?url=${encodeURIComponent(rawUrl)}`, {
+      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {}
+    });
+    if (!res.ok) throw new Error('preview failed');
+    const data = await res.json();
+    linkPreviewCache.set(rawUrl, data);
+    return data;
+  } catch (e) {
+    linkPreviewCache.set(rawUrl, null);
+    return null;
+  }
+}
+
+async function geocodePreview(query) {
+  if (addressGeocodeCache.has(query)) return addressGeocodeCache.get(query);
+  try {
+    const res = await fetch(`/api/geo/search?q=${encodeURIComponent(query)}`, {
+      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {}
+    });
+    if (!res.ok) throw new Error('geo failed');
+    const data = await res.json();
+    const first = Array.isArray(data.results) && data.results.length ? data.results[0] : null;
+    addressGeocodeCache.set(query, first);
+    return first;
+  } catch (e) {
+    addressGeocodeCache.set(query, null);
+    return null;
+  }
+}
+
+function placeBubbleCard(bubble, cardEl) {
+  if (!bubble || !cardEl) return;
+  const meta = bubble.querySelector('.msg-meta');
+  if (meta && meta.parentNode === bubble) bubble.insertBefore(cardEl, meta);
+  else bubble.appendChild(cardEl);
+}
+
+function createLinkPreviewCardElement(preview, fallbackUrl) {
+  const a = document.createElement('a');
+  a.className = 'msg-preview-card';
+  const finalUrl = preview.final_url || preview.url || fallbackUrl;
+  a.href = /^https?:\/\//i.test(finalUrl) ? finalUrl : fallbackUrl;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  let html = '';
+  if (preview.image && /^https?:\/\//i.test(preview.image)) {
+    html += `<img class="msg-preview-thumb" src="${escapeHtml(preview.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">`;
+  }
+  html += '<div class="msg-preview-body">';
+  if (preview.site_name) html += `<span class="msg-preview-site">${escapeHtml(preview.site_name)}</span>`;
+  html += `<span class="msg-preview-title">${escapeHtml(preview.title || preview.site_name || fallbackUrl)}</span>`;
+  if (preview.description) html += `<span class="msg-preview-desc">${escapeHtml(preview.description)}</span>`;
+  html += '</div>';
+  a.innerHTML = html;
+  return a;
+}
+
+async function enhanceLinkPreview(bubble, url) {
+  const placeholder = document.createElement('div');
+  placeholder.className = 'msg-preview-card';
+  placeholder.innerHTML = '<div class="msg-preview-body"><span class="msg-preview-site">Linkvorschau</span><span class="msg-preview-title">Vorschau wird geladen…</span></div>';
+  placeBubbleCard(bubble, placeholder);
+  const preview = await fetchLinkPreview(url);
+  if (!preview) {
+    placeholder.remove();
+    return;
+  }
+  const card = createLinkPreviewCardElement(preview, url);
+  if (placeholder.parentNode) placeholder.replaceWith(card);
+}
+
+async function enhanceAddressPreview(bubble, info) {
+  if (info.coords) {
+    const { lat, lon } = info.coords;
+    placeBubbleCard(bubble, createMapPreviewElement(lat, lon, `${lat.toFixed(5)}, ${lon.toFixed(5)}`, 'Koordinaten', buildOsmLink(lat, lon)));
+    return;
+  }
+  const result = await geocodePreview(info.query);
+  if (!result) return;
+  const title = (result.name || result.display_name || info.query).split(',')[0].trim() || 'Standort';
+  placeBubbleCard(bubble, createMapPreviewElement(result.lat, result.lon, title, result.display_name || '', buildOsmLink(result.lat, result.lon)));
+}
+
+function enhancePlainTextMessage(bubble, text, msgObj) {
+  if (!bubble || !text) return;
+  if (msgObj && (msgObj.decryptError || msgObj.viewOnce)) return;
+  const urls = extractUrls(text);
+  if (urls.length) {
+    const firstUrl = urls[0];
+    const coords = parseMapCoordsFromUrl(firstUrl);
+    if (coords) {
+      placeBubbleCard(bubble, createMapPreviewElement(coords.lat, coords.lon, `${coords.lat.toFixed(5)}, ${coords.lon.toFixed(5)}`, '', firstUrl));
+    } else {
+      enhanceLinkPreview(bubble, firstUrl);
+    }
+    return;
+  }
+  const addr = detectAddressQuery(text);
+  if (addr) enhanceAddressPreview(bubble, addr);
+}
+
+// ==========================================================================
+// KONTAKTKARTE, VERLAUF, MEDIEN-GALERIE & VERBINDUNG PRÜFEN
+// ==========================================================================
+
+let contactCardItems = [];
+let contactCardActiveTab = 'all';
+let contactCardBlobUrls = [];
+let contactCardHistoryHasMore = false;
+let contactCardHistoryBefore = null;
+let contactCardHistoryLoading = false;
+let contactCardMediaExpanded = false;
+let securityModalContact = null;
+
+function revokeContactCardBlobs() {
+  contactCardBlobUrls.forEach(url => { try { URL.revokeObjectURL(url); } catch (e) {} });
+  contactCardBlobUrls = [];
+}
+
+function updateHeaderSecurityIndicator() {
+  const sub = document.getElementById('active-contact-subtext');
+  const badge = document.getElementById('verified-badge');
+  if (!sub) return;
+  sub.textContent = 'Ende-zu-Ende verschlüsselt';
+  if (!badge) return;
+  if (!activeContact || activeContact.isSupport) {
+    badge.classList.add('hidden');
+    return;
+  }
+  const st = getContactSecurityState(activeContact);
+  if (st.state === 'verified') {
+    badge.classList.remove('hidden');
+    badge.classList.remove('changed');
+    badge.innerHTML = '<svg class="ui-icon"><use href="#i-check"></use></svg> Verifiziert';
+    badge.title = 'Sicherheitsnummer verifiziert';
+  } else if (st.state === 'changed') {
+    badge.classList.remove('hidden');
+    badge.classList.add('changed');
+    badge.textContent = 'Schlüssel geändert';
+    badge.title = 'Die Sicherheitsnummer hat sich geändert – bitte erneut prüfen.';
+  } else {
+    badge.classList.add('hidden');
+  }
+}
+
+function renderContactCardHeader() {
+  const contact = activeContact;
+  if (!contact) return;
+  const isSupport = !!(contact.isSupport || contact.number === '11111111' || contact.number === '00000000');
+  const displayName = isSupport ? 'Offizieller Support' : getContactDisplayName(contact);
+  const avatarEl = document.getElementById('contact-card-avatar');
+  renderAvatarInto(avatarEl, displayName, isSupport ? null : contact.avatar_url, isSupport ? '<svg class="ui-icon" style="width:40px;height:40px;"><use href="#i-ticket"></use></svg>' : '');
+  document.getElementById('contact-card-name').textContent = displayName;
+  let numberLine = `ID: ${contact.number}`;
+  if (contact.username) numberLine += ` · @${contact.username}`;
+  document.getElementById('contact-card-number').textContent = numberLine;
+  const bioEl = document.getElementById('contact-card-bio');
+  const bio = isSupport ? '' : String(contact.bio || '').trim();
+  bioEl.textContent = bio || (isSupport ? 'Offizieller Support-Kontakt' : 'Keine Bio vorhanden');
+  bioEl.classList.toggle('empty', !bio);
+
+  const verifiedRow = document.getElementById('contact-card-verified');
+  const st = getContactSecurityState(contact);
+  if (st.state === 'verified') {
+    verifiedRow.innerHTML = '<span class="contact-verified-pill"><svg class="ui-icon"><use href="#i-check"></use></svg> Verifiziert</span>';
+  } else if (st.state === 'changed') {
+    verifiedRow.innerHTML = '<span class="contact-verified-pill warn">Sicherheitsnummer geändert</span>';
+  } else if (st.state === 'unverified') {
+    verifiedRow.innerHTML = '<span class="contact-verified-pill unverified">Nicht verifiziert</span>';
+  } else {
+    verifiedRow.innerHTML = '';
+  }
+
+  const securityEl = document.getElementById('contact-card-security');
+  let statusHtml = 'Für den Support ist keine Sicherheitsprüfung verfügbar.';
+  if (st.state === 'verified') statusHtml = 'Du hast diese Verbindung als sicher verifiziert.';
+  else if (st.state === 'changed') statusHtml = '<strong>Sicherheitsnummer hat sich geändert.</strong> Der Schlüssel deines Gegenübers ist nicht mehr derselbe wie bei der Verifizierung. Prüfe die Verbindung erneut.';
+  else if (st.state === 'unverified') statusHtml = 'Prüfe die Sicherheitsnummer, um sicherzugehen, dass du wirklich mit der richtigen Person schreibst.';
+  securityEl.innerHTML = `<strong>Ende-zu-Ende verschlüsselt</strong><br>${statusHtml}`;
+
+  ['contact-card-verify-btn', 'contact-card-call-btn', 'contact-card-delete-btn'].forEach(id => {
+    const btn = document.getElementById(id);
+    if (btn) btn.classList.toggle('hidden', isSupport);
+  });
+}
+
+async function refreshActiveContactProfile(contact) {
+  if (!contact || contact.isSupport) return;
+  try {
+    const res = await fetch(`/api/profiles/resolve?number=${encodeURIComponent(contact.number)}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    contact.username = data.username || contact.username;
+    contact.display_name = data.display_name || null;
+    contact.avatar_url = data.avatar_url || null;
+    contact.bio = data.bio || '';
+    if (data.public_key && data.public_key !== contact.pubKeyB64) {
+      contact.pubKeyB64 = data.public_key;
+      try {
+        const peerKey = await importPublicKey(data.public_key);
+        contact.sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerKey);
+      } catch (e) {}
+    }
+    if (activeContact === contact) {
+      const isSupportChat = !!(contact.isSupport || contact.number === '11111111' || contact.number === '00000000');
+      const customName = contact.nickname || contact.display_name || contact.username;
+      const displayName = isSupportChat ? 'Offizieller Support (11111111)' : (customName ? `${customName} (${contact.number})` : `Chat ID: ${contact.number}`);
+      const nameEl = document.getElementById('active-contact-name');
+      if (nameEl) {
+        const supportBadge = isSupportChat ? '<span class="badge-supporter">Support</span>' : '';
+        nameEl.innerHTML = `<span class="contact-name-text">${escapeHtml(displayName)}</span> ${supportBadge} ${getFounderBadgeHtml(contact.username || contact.nickname || '')}`;
+      }
+      renderAvatarInto(document.getElementById('active-avatar'), contact.nickname || contact.display_name || contact.username || contact.number, isSupportChat ? null : contact.avatar_url, isSupportChat ? '<svg class="ui-icon"><use href="#i-shield"></use></svg>' : '');
+      updateHeaderSecurityIndicator();
+    }
+  } catch (e) {}
+}
+
+async function openContactCard() {
+  if (activeGroup || !activeContact) {
+    showToast(activeGroup ? 'Kontaktinfo ist in Gruppenchats nicht verfügbar.' : 'Bitte wähle zuerst einen Chat aus.', true);
+    return;
+  }
+  const contact = activeContact;
+  const modal = document.getElementById('contact-card-modal');
+  if (!modal) return;
+  contactCardItems = [];
+  contactCardActiveTab = 'all';
+  contactCardHistoryHasMore = false;
+  contactCardHistoryBefore = null;
+  contactCardMediaExpanded = false;
+  document.querySelectorAll('.contact-tab-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.contactTab === 'all'));
+  renderContactCardHeader();
+  document.getElementById('contact-card-content').innerHTML = '<div class="contact-empty">Lade Verlauf…</div>';
+  modal.classList.remove('hidden');
+  const chatOptions = document.getElementById('chat-options-menu');
+  if (chatOptions) chatOptions.classList.add('hidden');
+  await refreshActiveContactProfile(contact);
+  if (activeContact !== contact) return;
+  renderContactCardHeader();
+  renderContacts();
+  updateHeaderSecurityIndicator();
+  await loadContactCardHistory(contact);
+}
+
+function closeContactCard() {
+  const modal = document.getElementById('contact-card-modal');
+  if (modal) modal.classList.add('hidden');
+  revokeContactCardBlobs();
+  contactCardItems = [];
+  contactCardHistoryHasMore = false;
+  contactCardHistoryBefore = null;
+  contactCardHistoryLoading = false;
+}
+
+// Lädt bis zu maxPages Seiten à 100 Nachrichten und wandelt sie in Einträge um.
+async function fetchContactHistoryBatch(contact, startBefore, maxPages = 12) {
+  const records = [];
+  let before = startBefore || null;
+  let hasMore = false;
+  for (let page = 0; page < maxPages; page++) {
+    let url = `/api/conversations/${encodeURIComponent(contact.number)}/messages?limit=100`;
+    if (before) url += `&before=${encodeURIComponent(before)}`;
+    const res = await fetch(url, { headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {} });
+    if (!res.ok) throw new Error('Verlauf konnte nicht geladen werden.');
+    const data = await res.json();
+    const pageRecords = Array.isArray(data.messages) ? data.messages : [];
+    records.push(...pageRecords);
+    if (!data.has_more || !data.next_before) {
+      hasMore = false;
+      before = null;
+      break;
+    }
+    before = data.next_before;
+    hasMore = true;
+  }
+  const items = [];
+  for (const record of records) {
+    if (!record || !record.id) continue;
+    const msgObj = await recordToMsgObj(record, contact);
+    const item = classifyContactHistoryItem(msgObj);
+    if (item) items.push(item);
+  }
+  return { items, nextBefore: hasMore ? before : null, hasMore: hasMore && !!before };
+}
+
+async function loadContactCardHistory(contact) {
+  const content = document.getElementById('contact-card-content');
+  contactCardHistoryLoading = true;
+  contactCardHistoryHasMore = false;
+  contactCardHistoryBefore = null;
+  try {
+    const batch = await fetchContactHistoryBatch(contact, null, 12);
+    if (activeContact !== contact) return;
+    contactCardItems = batch.items;
+    contactCardHistoryHasMore = batch.hasMore;
+    contactCardHistoryBefore = batch.nextBefore;
+    renderContactCardTab(contactCardActiveTab);
+  } catch (err) {
+    if (activeContact !== contact) return;
+    content.innerHTML = `<div class="contact-empty">${escapeHtml(err.message || 'Verlauf konnte nicht geladen werden.')}</div>`;
+  } finally {
+    contactCardHistoryLoading = false;
+  }
+}
+
+async function loadMoreContactCardHistory() {
+  const contact = activeContact;
+  if (!contact || contactCardHistoryLoading || !contactCardHistoryHasMore || !contactCardHistoryBefore) return;
+  contactCardHistoryLoading = true;
+  const btn = document.getElementById('contact-card-load-more-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Lade ältere Nachrichten…'; }
+  try {
+    const batch = await fetchContactHistoryBatch(contact, contactCardHistoryBefore, 12);
+    if (activeContact !== contact) return;
+    contactCardItems = [...contactCardItems, ...batch.items];
+    contactCardHistoryHasMore = batch.hasMore;
+    contactCardHistoryBefore = batch.nextBefore;
+    renderContactCardTab(contactCardActiveTab);
+  } catch (err) {
+    showToast(err.message || 'Verlauf konnte nicht geladen werden.', true);
+    if (btn) { btn.disabled = false; btn.textContent = 'Ältere Nachrichten laden'; }
+  } finally {
+    contactCardHistoryLoading = false;
+  }
+}
+
+function appendContactCardLoadMore(content) {
+  if (!contactCardHistoryHasMore) return;
+  const wrap = document.createElement('div');
+  wrap.className = 'contact-load-more-wrap';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.id = 'contact-card-load-more-btn';
+  btn.className = 'btn secondary-btn contact-load-more-btn';
+  btn.textContent = 'Ältere Nachrichten laden';
+  btn.addEventListener('click', loadMoreContactCardHistory);
+  wrap.appendChild(btn);
+  content.appendChild(wrap);
+}
+
+function classifyContactHistoryItem(msgObj) {
+  if (!msgObj) return null;
+  const base = { msgObj, timestamp: msgObj.timestamp || 0, own: msgObj.type === 'own' };
+  if (msgObj.decryptError) return { ...base, kind: 'text', text: 'Nachricht konnte nicht entschlüsselt werden.', decryptError: true };
+  const raw = typeof msgObj.text === 'string' ? msgObj.text : '';
+  let parsed = null;
+  if (raw.trim().startsWith('{') && raw.trim().endsWith('}')) {
+    try { parsed = JSON.parse(raw); } catch (e) {}
+  }
+  if (parsed && typeof parsed === 'object') {
+    if (parsed.type === 'call-signal' || parsed.type === 'group_chat' || parsed.type === 'dummy_traffic') return null;
+    if (parsed.type === 'file' && parsed.file_url) {
+      const mime = parsed.mime_type || '';
+      const isImage = mime.startsWith('image/');
+      const isVideo = mime.startsWith('video/');
+      return { ...base, kind: (isImage || isVideo) ? 'media' : 'file', file: parsed, text: parsed.caption || '', isImage, isVideo };
+    }
+    if (parsed.type === 'voice' && parsed.file_url) {
+      return { ...base, kind: 'file', file: { ...parsed, file_name: 'Sprachnachricht', mime_type: parsed.mime_type || 'audio/webm', file_size: 0 }, isVoice: true, text: '' };
+    }
+    if (parsed.type === 'location' && Number.isFinite(Number(parsed.lat)) && Number.isFinite(Number(parsed.lon))) {
+      return { ...base, kind: 'place', location: { ...parsed, lat: Number(parsed.lat), lon: Number(parsed.lon) }, text: parsed.label || parsed.address || 'Standort' };
+    }
+    if (parsed.type === 'event') {
+      return { ...base, kind: 'place', event: parsed, text: parsed.title || 'Event' };
+    }
+    if (parsed.type === 'call_event') {
+      const isVideo = parsed.call_type === 'video';
+      const dur = parsed.duration ? ` · ${Math.floor(parsed.duration / 60)}:${String(parsed.duration % 60).padStart(2, '0')}` : '';
+      return { ...base, kind: 'text', text: `${parsed.event === 'missed' ? 'Verpasster ' : ''}${isVideo ? 'Videoanruf' : 'Sprachanruf'}${dur}` };
+    }
+    const textVal = parsed.text || parsed.message || '';
+    const urls = extractUrls(textVal);
+    return { ...base, kind: urls.length ? 'link' : 'text', text: textVal || 'Nachricht', urls };
+  }
+  const urls = extractUrls(raw);
+  return { ...base, kind: urls.length ? 'link' : 'text', text: raw, urls };
+}
+
+function formatContactTimestamp(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return '';
+  return d.toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+function contactCardEmptyText(tab) {
+  if (tab === 'media') return 'Noch keine Bilder oder Videos in diesem Chat.';
+  if (tab === 'files') return 'Noch keine Dateien oder Sprachnachrichten in diesem Chat.';
+  if (tab === 'links') return 'Noch keine Links in diesem Chat.';
+  if (tab === 'places') return 'Noch keine Standorte oder Events in diesem Chat.';
+  return 'Noch keine Nachrichten in diesem Chat.';
+}
+
+function renderContactCardTab(tab) {
+  contactCardActiveTab = tab || 'all';
+  document.querySelectorAll('.contact-tab-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.contactTab === contactCardActiveTab));
+  const content = document.getElementById('contact-card-content');
+  if (!content || !activeContact) return;
+  revokeContactCardBlobs();
+  const all = [...contactCardItems].sort((a, b) => b.timestamp - a.timestamp);
+  const filtered = contactCardActiveTab === 'all' ? all : all.filter(it => {
+    if (contactCardActiveTab === 'media') return it.kind === 'media';
+    if (contactCardActiveTab === 'files') return it.kind === 'file';
+    if (contactCardActiveTab === 'links') return it.kind === 'link' || (it.urls && it.urls.length);
+    if (contactCardActiveTab === 'places') return it.kind === 'place';
+    return true;
+  });
+  if (!filtered.length) {
+    content.innerHTML = `<div class="contact-empty">${contactCardEmptyText(contactCardActiveTab)}</div>`;
+    appendContactCardLoadMore(content);
+    return;
+  }
+  if (contactCardActiveTab === 'media') renderContactMediaGrid(content, filtered, activeContact);
+  else if (contactCardActiveTab === 'files') renderContactFilesList(content, filtered, activeContact);
+  else if (contactCardActiveTab === 'links') renderContactLinksList(content, filtered, activeContact);
+  else if (contactCardActiveTab === 'places') renderContactPlacesList(content, filtered);
+  else renderContactAllHistory(content, filtered, activeContact);
+  appendContactCardLoadMore(content);
+}
+
+function renderContactAllHistory(content, items, contact) {
+  content.innerHTML = '';
+  const peerName = getContactDisplayName(contact);
+  items.forEach(item => {
+    const div = document.createElement('div');
+    div.className = `contact-history-item${item.own ? ' own' : ''}`;
+    let label = item.text || '';
+    if (item.kind === 'media') label = item.isVideo ? '🎬 Video' : '📷 Foto';
+    else if (item.kind === 'file') label = item.isVoice ? '🎤 Sprachnachricht' : `📎 Datei: ${item.file.file_name || 'Datei'}`;
+    else if (item.kind === 'place' && item.location) label = `📍 Standort: ${item.location.label || item.location.address || ''}`;
+    else if (item.kind === 'place' && item.event) label = `📅 Event: ${item.event.title || ''}`;
+    if (item.kind === 'media' && item.text) label += ` – ${item.text}`;
+    else if (item.kind === 'file' && item.text) label += ` – ${item.text}`;
+    div.innerHTML = `<div class="contact-history-meta"><span>${item.own ? 'Du' : escapeHtml(peerName)}</span><span>${escapeHtml(formatContactTimestamp(item.timestamp))}</span></div><div>${escapeHtml(label)}</div>`;
+    content.appendChild(div);
+  });
+}
+
+function renderContactMediaGrid(content, items, contact) {
+  content.innerHTML = '';
+  const grid = document.createElement('div');
+  grid.className = 'contact-media-grid';
+  content.appendChild(grid);
+  const visibleItems = contactCardMediaExpanded ? items : items.slice(0, 36);
+  visibleItems.forEach(item => {
+    const tile = document.createElement('div');
+    tile.className = 'contact-media-tile';
+    tile.innerHTML = `<svg class="ui-icon" style="width:22px;height:22px;"><use href="#i-${item.isVideo ? 'video' : 'image'}"></use></svg>`;
+    grid.appendChild(tile);
+    if (!contact || !contact.sharedKey) return;
+    fetchAndDecryptFileBlob(item.file.file_url, contact.sharedKey, item.file.mime_type || 'application/octet-stream')
+      .then(objectUrl => {
+        contactCardBlobUrls.push(objectUrl);
+        if (!tile.isConnected && !grid.isConnected) return;
+        if (item.isVideo) {
+          tile.innerHTML = '';
+          const v = document.createElement('video');
+          v.src = objectUrl;
+          v.controls = true;
+          v.playsInline = true;
+          v.preload = 'metadata';
+          tile.appendChild(v);
+          tile.classList.add('is-video');
+        } else {
+          tile.innerHTML = '';
+          const img = document.createElement('img');
+          img.src = objectUrl;
+          img.alt = item.file.file_name || 'Foto';
+          img.loading = 'lazy';
+          img.addEventListener('click', () => openLightbox(objectUrl, item.file.file_name || 'Foto'));
+          tile.appendChild(img);
+          const badge = document.createElement('span');
+          badge.className = 'tile-badge';
+          badge.textContent = formatContactTimestamp(item.timestamp).slice(0, 8);
+          tile.appendChild(badge);
+        }
+      })
+      .catch(() => {
+        tile.innerHTML = '<span style="font-size:10px;padding:4px;text-align:center;">Vorschau nicht verfügbar</span>';
+      });
+  });
+  if (!contactCardMediaExpanded && items.length > 36) {
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = 'btn secondary-btn contact-load-more-btn';
+    moreBtn.textContent = `Alle ${items.length} Medien anzeigen`;
+    moreBtn.addEventListener('click', () => {
+      contactCardMediaExpanded = true;
+      renderContactCardTab('media');
+    });
+    content.appendChild(moreBtn);
+  }
+}
+
+function renderContactFilesList(content, items, contact) {
+  content.innerHTML = '';
+  items.forEach(item => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'contact-list-item clickable';
+    const sizeLabel = item.file.file_size ? ` · ${formatFileSize(item.file.file_size)}` : '';
+    btn.innerHTML = `<span class="contact-list-icon"><svg class="ui-icon" style="width:16px;height:16px;"><use href="#i-${item.isVoice ? 'mic' : 'file'}"></use></svg></span><span class="contact-list-body"><strong>${escapeHtml(item.file.file_name || (item.isVoice ? 'Sprachnachricht' : 'Datei'))}</strong><small>${escapeHtml((item.own ? 'Du' : getContactDisplayName(contact)) + ' · ' + formatContactTimestamp(item.timestamp) + sizeLabel)}</small></span>`;
+    btn.addEventListener('click', async () => {
+      if (!contact || !contact.sharedKey) return;
+      try {
+        showToast('Datei wird entschlüsselt…');
+        const objectUrl = await fetchAndDecryptFileBlob(item.file.file_url, contact.sharedKey, item.file.mime_type || 'application/octet-stream');
+        if (item.isVoice) {
+          const audio = new Audio(objectUrl);
+          audio.play();
+          setTimeout(() => URL.revokeObjectURL(objectUrl), 30000);
+        } else {
+          const a = document.createElement('a');
+          a.href = objectUrl;
+          a.download = item.file.file_name || 'datei';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(objectUrl), 15000);
+        }
+      } catch (e) {
+        showToast('Datei konnte nicht geöffnet werden.', true);
+      }
+    });
+    content.appendChild(btn);
+  });
+}
+
+function renderContactLinksList(content, items, contact) {
+  content.innerHTML = '';
+  const linkEntries = [];
+  items.forEach(item => {
+    const urls = (item.urls && item.urls.length) ? item.urls : extractUrls(item.text || '');
+    urls.forEach(u => linkEntries.push({ url: u, timestamp: item.timestamp, own: item.own, text: item.text || '' }));
+  });
+  if (!linkEntries.length) {
+    content.innerHTML = `<div class="contact-empty">${contactCardEmptyText('links')}</div>`;
+    return;
+  }
+  linkEntries.forEach((entry, index) => {
+    const div = document.createElement('div');
+    div.className = 'contact-list-item';
+    const host = (() => { try { return new URL(entry.url).hostname.replace(/^www\./, ''); } catch (e) { return 'Link'; } })();
+    div.innerHTML = `<span class="contact-list-icon"><svg class="ui-icon" style="width:16px;height:16px;"><use href="#i-link"></use></svg></span><span class="contact-list-body"><strong class="link-preview-title">${escapeHtml(host)}</strong><a href="${escapeHtml(entry.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(entry.url)}</a><small>${escapeHtml((entry.own ? 'Du' : getContactDisplayName(contact)) + ' · ' + formatContactTimestamp(entry.timestamp))}</small></span>`;
+    content.appendChild(div);
+    // Nur für die ersten Einträge Titel nachladen, um viele Anfragen zu vermeiden.
+    if (index < 20) {
+      fetchLinkPreview(entry.url).then(preview => {
+        const titleEl = div.querySelector('.link-preview-title');
+        if (titleEl && preview && preview.title) titleEl.textContent = preview.title;
+      });
+    }
+  });
+}
+
+function renderContactPlacesList(content, items) {
+  content.innerHTML = '';
+  const places = items.filter(it => it.kind === 'place');
+  if (!places.length) {
+    content.innerHTML = `<div class="contact-empty">${contactCardEmptyText('places')}</div>`;
+    return;
+  }
+  places.forEach(item => {
+    if (item.location) {
+      const wrap = document.createElement('div');
+      wrap.innerHTML = buildMapPreviewHtml(item.location.lat, item.location.lon, item.location.label || 'Standort', item.location.address || '', buildOsmLink(item.location.lat, item.location.lon));
+      content.appendChild(wrap.firstElementChild);
+    } else if (item.event) {
+      const wrap = document.createElement('div');
+      wrap.innerHTML = buildEventCardHtml(item.event);
+      content.appendChild(wrap.firstElementChild);
+    }
+  });
+}
+
+// --- Sicherheitsnummer-Modal ---
+function renderSecurityModalContent(grid, statusBox, fingerprintsEl, verifyBtn) {
+  const contact = securityModalContact;
+  if (!contact) return;
+  const st = getContactSecurityState(contact);
+  if (st.state === 'verified') {
+    statusBox.className = 'security-status-box verified';
+    statusBox.innerHTML = `✓ Verbindung verifiziert${st.verifiedAt ? ' am ' + escapeHtml(new Date(st.verifiedAt).toLocaleDateString('de-DE')) : ''}. Die Sicherheitsnummer stimmt überein.`;
+    verifyBtn.textContent = 'Verifizierung aufheben';
+  } else if (st.state === 'changed') {
+    statusBox.className = 'security-status-box warn';
+    statusBox.innerHTML = '⚠ Die Sicherheitsnummer hat sich geändert! Der Schlüssel deines Gegenübers ist nicht mehr derselbe wie bei der Verifizierung. Prüfe die Nummer persönlich, bevor du weiterschreibst.';
+    verifyBtn.textContent = 'Neuen Schlüssel als verifiziert markieren';
+  } else {
+    statusBox.className = 'security-status-box';
+    statusBox.innerHTML = 'Noch nicht verifiziert. Vergleiche die Nummer mit deinem Gegenüber und markiere die Verbindung danach als verifiziert.';
+    verifyBtn.textContent = 'Als verifiziert markieren';
+  }
+}
+
+async function openSecurityModal(contact = activeContact) {
+  if (!contact) {
+    showToast(activeGroup ? 'Die Sicherheitsprüfung ist in Gruppenchats nicht verfügbar.' : 'Bitte wähle zuerst einen Chat aus.', true);
+    return;
+  }
+  if (contact.isSupport) {
+    showToast('Für den Support ist keine Sicherheitsprüfung verfügbar.', true);
+    return;
+  }
+  securityModalContact = contact;
+  const modal = document.getElementById('security-modal');
+  if (!modal) return;
+  document.getElementById('security-peer-name').textContent = `${getContactDisplayName(contact)} · ${contact.number}`;
+  const grid = document.getElementById('security-code-grid');
+  const statusBox = document.getElementById('security-status-box');
+  const fingerprintsEl = document.getElementById('security-fingerprints');
+  const verifyBtn = document.getElementById('security-verify-btn');
+  renderSecurityModalContent(grid, statusBox, fingerprintsEl, verifyBtn);
+  grid.innerHTML = '<span>Berechne…</span>';
+  modal.classList.remove('hidden');
+  try {
+    const [groups, myFp, peerFp] = await Promise.all([
+      computeSecurityNumber(contact),
+      getKeyFingerprint(localPubKeyB64 || ''),
+      getKeyFingerprint(contact.pubKeyB64 || '')
+    ]);
+    if (securityModalContact !== contact) return;
+    grid.innerHTML = groups.map(g => `<span>${escapeHtml(g)}</span>`).join('');
+    fingerprintsEl.innerHTML = `<div class="security-fingerprint-card"><span>Dein Schlüssel</span><code>${escapeHtml(myFp)}</code></div><div class="security-fingerprint-card"><span>${escapeHtml(getContactDisplayName(contact))}</span><code>${escapeHtml(peerFp)}</code></div>`;
+  } catch (e) {
+    grid.innerHTML = '<span style="grid-column:1/-1;">Sicherheitsnummer konnte nicht berechnet werden.</span>';
+  }
+  renderSecurityModalContent(grid, statusBox, fingerprintsEl, verifyBtn);
+}
+
+function closeSecurityModal() {
+  const modal = document.getElementById('security-modal');
+  if (modal) modal.classList.add('hidden');
+  securityModalContact = null;
+}
+
+function toggleSecurityVerification() {
+  const contact = securityModalContact;
+  if (!contact) return;
+  const map = getVerificationMap();
+  const existing = map[String(contact.number)];
+  const st = getContactSecurityState(contact);
+  if (st.state === 'verified' && existing) {
+    delete map[String(contact.number)];
+    saveVerificationMap(map);
+    showToast('Verifizierung aufgehoben.');
+  } else {
+    map[String(contact.number)] = { pubKey: contact.pubKeyB64 || '', verifiedAt: Date.now() };
+    saveVerificationMap(map);
+    showToast('Verbindung als verifiziert markiert.');
+  }
+  const grid = document.getElementById('security-code-grid');
+  const statusBox = document.getElementById('security-status-box');
+  const fingerprintsEl = document.getElementById('security-fingerprints');
+  const verifyBtn = document.getElementById('security-verify-btn');
+  renderSecurityModalContent(grid, statusBox, fingerprintsEl, verifyBtn);
+  renderContactCardHeader();
+  updateHeaderSecurityIndicator();
+  renderContacts();
 }
 
 // --- REGISTRATION & INVITE CODE VERIFICATION ---
@@ -3305,7 +5570,7 @@ async function handleRegistration() {
   }
 
   submitBtn.disabled = true;
-  statusEl.textContent = 'Generiere ECDH Schlüsselpaar & erstelle Konto...';
+  statusEl.textContent = 'Konto wird erstellt...';
 
   try {
     const mainNumber = generate8DigitId();
@@ -3381,7 +5646,7 @@ async function handleLogin() {
   }
 
   submitBtn.disabled = true;
-  statusEl.textContent = 'Melde an und entschlüssele Private Key...';
+  statusEl.textContent = 'Anmeldung läuft...';
 
   try {
     const res = await fetch('/api/auth/login', {
@@ -3460,15 +5725,42 @@ async function handleLogin() {
   }
 }
 
-function handleLogout() {
+async function cleanupPushSubscriptionOnLogout(token) {
+  pushSubscriptionActive = false;
+  pushNotifiedMessageIds.clear();
+  const tasks = [];
+  if (token) {
+    tasks.push(fetch('/api/push/subscribe', {
+      method: 'DELETE',
+      headers: { 'Authorization': `Bearer ${token}` },
+      keepalive: true
+    }).catch(() => {}));
+  }
+  if (swRegistration && swRegistration.pushManager) {
+    tasks.push((async () => {
+      const sub = await swRegistration.pushManager.getSubscription();
+      if (sub) await sub.unsubscribe();
+    })().catch(() => {}));
+  }
+  if (!tasks.length) return;
+  await Promise.race([
+    Promise.allSettled(tasks),
+    new Promise(resolve => setTimeout(resolve, 1200))
+  ]);
+}
+
+async function handleLogout() {
+  await cleanupPushSubscriptionOnLogout(accessToken);
   clearSessionData();
   showToast("Abgemeldet & Keys aus RAM gelöscht");
   location.reload();
 }
 
-function handleEmergencyLock() {
+async function handleEmergencyLock() {
+  const token = accessToken;
   if (currentUser) localStorage.removeItem(PASSKEY_KEY_PREFIX + currentUser.id);
   localStorage.removeItem(SAVED_LOGIN_KEY);
+  await cleanupPushSubscriptionOnLogout(token);
   clearSessionData();
   showToast("Emergency Lock: Session & Keys unwiderruflich aus RAM gelöscht!", true);
   location.reload();
@@ -3926,8 +6218,10 @@ async function initMainChatUI() {
   document.getElementById('landing-page').classList.add('hidden');
   document.getElementById('app').classList.remove('hidden');
 
-  document.getElementById('my-avatar').textContent = currentUser.username.slice(0, 2).toUpperCase();
-  document.getElementById('my-username').innerHTML = `${escapeHtml(currentUser.username)} ${getFounderBadgeHtml(currentUser.username)}`;
+  const myAvatarEl = document.getElementById('my-avatar');
+  const ownName = (userProfile && userProfile.display_name) || currentUser.username;
+  renderAvatarInto(myAvatarEl, currentUser.username, userProfile ? userProfile.avatar_url : null, '');
+  document.getElementById('my-username').innerHTML = `${escapeHtml(ownName)} ${getFounderBadgeHtml(currentUser.username)}`;
   document.getElementById('my-id').textContent = `ID: ${currentUser.main_number}`;
 
   // Toggle Admin Button visibility
@@ -3940,8 +6234,8 @@ async function initMainChatUI() {
   }
 
   renderGlobalBanner();
+  loadChatDisplayPrefs();
   updateForensicWatermarks();
-  setInterval(updateForensicWatermarks, 60000); // refresh time watermark every 1m
   initLocalSearch();
   setupAutoLockListeners();
   resetInactivityTimer();
@@ -4036,7 +6330,7 @@ function handleCreateGroup() {
   selectGroup(newGroup);
 
   document.getElementById('create-group-modal').classList.add('hidden');
-  showToast(`E2EE Gruppenraum "${nameInput}" erstellt!`);
+  showToast(`Gruppe "${nameInput}" erstellt!`);
 }
 
 function renderGroupsList() {
@@ -4060,7 +6354,7 @@ function renderGroupsList() {
         <span class="contact-name">${displayName}</span>
         <span class="contact-id">${g.members.length + 1} Mitglieder</span>
       </div>
-      <span class="contact-type-tag">E2EE Mesh</span>
+      <span class="contact-type-tag">Gruppe</span>
     `;
     li.addEventListener('click', () => selectGroup(g));
     list.appendChild(li);
@@ -4084,7 +6378,15 @@ function selectGroup(group) {
   }
 
   document.getElementById('active-avatar').innerHTML = '<svg class="ui-icon"><use href="#i-users"></use></svg>';
-  document.getElementById('active-contact-name').textContent = `Gruppe: ${group.name}`;
+  document.getElementById('active-contact-name').innerHTML = `<span class="contact-name-text">${escapeHtml(`Gruppe: ${group.name}`)}</span>`;
+  ['chat-options-contact-btn', 'chat-options-verify-btn'].forEach(id => {
+    const btn = document.getElementById(id);
+    if (btn) btn.classList.add('hidden');
+  });
+  const groupChatOptions = document.getElementById('chat-options-menu');
+  if (groupChatOptions) groupChatOptions.classList.add('hidden');
+  updateHeaderSecurityIndicator();
+  toggleAttachSheet(false);
 
   loadAndRenderGroupHistory(group.id);
 }
@@ -4613,6 +6915,9 @@ async function loadContactsFromApi() {
               number: item.contact_number,
               username: keyData.username || null,
               display_name: keyData.display_name || null,
+              avatar_url: keyData.avatar_url || null,
+              bio: keyData.bio || '',
+              share_profile: keyData.share_profile,
               nickname: item.nickname || (isSupportContact ? 'Support' : null),
               isBurner: keyData.isBurner,
               isSupport: isSupportContact,
@@ -4680,12 +6985,14 @@ function loadUnreadCounts() {
       });
     }
   } catch (e) {}
+  updateAppBadge();
 }
 
 function saveUnreadCounts() {
   const key = getUnreadStorageKey();
   if (!key) return;
   try { localStorage.setItem(key, JSON.stringify(unreadCounts)); } catch (e) {}
+  updateAppBadge();
 }
 
 function clearUnreadFor(number) {
@@ -4735,8 +7042,12 @@ function getMessagePreviewText(msg) {
         return parsed.call_type === 'video' ? 'Videoanruf' : 'Sprachanruf';
       }
       if (parsed && parsed.type === 'voice') return 'Sprachnachricht';
+      if (parsed && parsed.type === 'location') return 'Standort';
+      if (parsed && parsed.type === 'event') return parsed.title ? `Event: ${parsed.title}` : 'Event';
       if (parsed && parsed.type === 'file') {
-        return parsed.mime_type && parsed.mime_type.startsWith('image/') ? 'Foto' : (parsed.file_name || 'Datei');
+        if (parsed.mime_type && parsed.mime_type.startsWith('image/')) return 'Foto';
+        if (parsed.mime_type && parsed.mime_type.startsWith('video/')) return 'Video';
+        return parsed.file_name || 'Datei';
       }
       if (parsed && parsed.text) return parsed.text;
       if (parsed && parsed.message) return parsed.message;
@@ -4770,7 +7081,8 @@ function renderContacts() {
     const isActive = !!(activeContact && activeContact.number === c.number);
     const unread = unreadCounts[c.number] || 0;
     li.className = `contact-item ${isActive ? 'active' : ''}${unread > 0 && !isActive ? ' has-unread' : ''}`;
-    const displayName = c.nickname ? escapeHtml(c.nickname) : c.number;
+    const rawDisplayName = c.nickname || c.display_name || c.username || c.number;
+    const displayName = c.nickname ? escapeHtml(c.nickname) : (c.display_name ? escapeHtml(c.display_name) : escapeHtml(c.number));
     const tag = c.isBurner ? '<span class="contact-type-tag">Burner</span>' : (c.isSupport ? '<span class="contact-type-tag">Support</span>' : '');
     const founderBadge = getFounderBadgeHtml(c.username || c.nickname || '');
     const history = getChatHistory(c.number);
@@ -4785,11 +7097,15 @@ function renderContacts() {
     preview = String(preview).replace(/\s+/g, ' ').trim();
     if (lastMsg && lastMsg.type === 'own' && !lastMsg.decryptError) preview = `Du: ${preview}`;
     if (preview.length > 42) preview = preview.slice(0, 42) + '…';
-    const tickHtml = lastMsg && lastMsg.type === 'own' ? '<span class="contact-ticks" aria-hidden="true">✓✓</span>' : '';
+    let tickHtml = '';
+    if (lastMsg && lastMsg.type === 'own' && !lastMsg.decryptError && !c.isSupport && !String(lastMsg.recipient_number || '').startsWith('grp-')) {
+      const receiptState = getOwnReceiptState(lastMsg) || 'sent';
+      tickHtml = `<span class="contact-ticks ${receiptState}" aria-hidden="true">${receiptState === 'sent' ? '✓' : '✓✓'}</span>`;
+    }
     const unreadBadge = unread > 0 ? `<span class="contact-unread-badge" aria-label="${unread} ungelesene Nachrichten">${unread > 99 ? '99+' : unread}</span>` : '';
 
     li.innerHTML = `
-      <div class="avatar">${c.isSupport ? '<svg class="ui-icon"><use href="#i-ticket"></use></svg>' : displayName.slice(0, 2).toUpperCase()}</div>
+      <div class="avatar" data-avatar></div>
       <div class="contact-details">
         <div class="contact-top-row">
           <span class="contact-name">${displayName} ${founderBadge}</span>
@@ -4802,6 +7118,7 @@ function renderContacts() {
       </div>
       ${unreadBadge}
     `;
+    renderAvatarInto(li.querySelector('[data-avatar]'), rawDisplayName, c.isSupport ? null : c.avatar_url, c.isSupport ? '<svg class="ui-icon"><use href="#i-ticket"></use></svg>' : '');
     li.addEventListener('click', () => selectContact(c));
     list.appendChild(li);
   });
@@ -4820,8 +7137,7 @@ async function handleAddContact() {
   try {
     await addOrResolveContact(rawInput, { persist: true });
     input.value = '';
-    const modal = document.getElementById('new-chat-modal');
-    if (modal) modal.classList.add('hidden');
+    closeNewChatModal();
   } catch (err) {
     showToast(`Fehler beim Auflösen: ${err.message}`, true);
   }
@@ -4874,6 +7190,7 @@ async function addOrResolveContact(rawNumber, options = {}) {
     username: data.username || null,
     display_name: data.display_name || null,
     avatar_url: data.avatar_url || null,
+    bio: data.bio || '',
     share_profile: data.share_profile,
     nickname: initialNickname,
     isBurner: !!data.isBurner,
@@ -4896,23 +7213,15 @@ async function addOrResolveContact(rawNumber, options = {}) {
 
 function checkUrlRouteRedirect() {
   const path = window.location.pathname;
-  const urlParams = new URLSearchParams(window.location.search);
-
   if (path === '/support' && currentUser) {
     openSupportTicketModal();
-    return;
   }
-
-  const targetId = urlParams.get('id');
-
-  if (targetId && currentUser) {
-    const cleanId = (targetId === '111111' || targetId === '000000') ? '11111111' : targetId;
-    addOrResolveContact(cleanId, { persist: true, silent: true }).then(contact => {
-      if (contact) {
-        selectContact(contact);
-      }
-    }).catch(() => {});
+  const u = new URL(window.location.href);
+  const params = u.searchParams;
+  if (['action', 'chat', 'id', 'share_title', 'share_text', 'share_url'].some(key => params.has(key))) {
+    captureAppIntentFromUrl(u);
   }
+  if (currentUser) processPendingAppIntent();
 }
 
 function showSavePromptBar(number) {
@@ -4970,6 +7279,9 @@ async function handleDeleteContact() {
     document.getElementById('messages-container').classList.add('hidden');
     document.getElementById('send-message-form').classList.add('hidden');
     document.getElementById('nickname-modal').classList.add('hidden');
+    closeContactCard();
+    closeSecurityModal();
+    updateHeaderSecurityIndicator();
     showToast('Kontakt entfernt.');
   }
 }
@@ -5002,21 +7314,25 @@ function selectContact(contact) {
     if (btn) btn.classList.toggle('hidden', isSupportChat);
   });
 
-  const displayName = isSupportChat ? 'Offizieller Support (11111111)' : (contact.nickname ? `${contact.nickname} (${contact.number})` : `Chat ID: ${contact.number}`);
+  const customName = contact.nickname || contact.display_name || contact.username;
+  const displayName = isSupportChat ? 'Offizieller Support (11111111)' : (customName ? `${customName} (${contact.number})` : `Chat ID: ${contact.number}`);
   const founderBadge = getFounderBadgeHtml(contact.username || contact.nickname || '');
   const supportBadge = isSupportChat ? '<span class="badge-supporter">Support</span>' : '';
+  ['chat-options-contact-btn', 'chat-options-verify-btn'].forEach(id => {
+    const btn = document.getElementById(id);
+    if (btn) btn.classList.remove('hidden');
+  });
 
   const activeAvatar = document.getElementById('active-avatar');
-  if (isSupportChat) {
-    activeAvatar.innerHTML = '<svg class="ui-icon"><use href="#i-shield"></use></svg>';
-  } else {
-    activeAvatar.textContent = (contact.nickname || contact.number).slice(0, 2).toUpperCase();
-  }
-  document.getElementById('active-contact-name').innerHTML = `${escapeHtml(displayName)} ${supportBadge} ${founderBadge}`;
+  renderAvatarInto(activeAvatar, contact.nickname || contact.display_name || contact.username || contact.number, isSupportChat ? null : contact.avatar_url, isSupportChat ? '<svg class="ui-icon"><use href="#i-shield"></use></svg>' : '');
+  document.getElementById('active-contact-name').innerHTML = `<span class="contact-name-text">${escapeHtml(displayName)}</span> ${supportBadge} ${founderBadge}`;
+  updateHeaderSecurityIndicator();
+  toggleAttachSheet(false);
 
   activeRoomId = contactMetaCache[contact.number] ? contactMetaCache[contact.number].room_id : null;
   syncRetentionSelector(contactMetaCache[contact.number] || null);
   showSavePromptBar(contact.number);
+  deliverPendingShareToComposer();
   loadAndRenderChatHistory(contact.number);
 }
 
@@ -5085,10 +7401,12 @@ async function handleSendGroupMessage(text) {
 async function handleSaveProfileSettings() {
   const dnInput = document.getElementById('settings-display-name-input');
   const avInput = document.getElementById('settings-avatar-url-input');
+  const bioInput = document.getElementById('settings-bio-input');
   const shareToggle = document.getElementById('settings-share-profile-toggle');
 
   const displayName = dnInput ? dnInput.value.trim() : '';
   const avatarUrl = avInput ? avInput.value.trim() : '';
+  const bio = bioInput ? bioInput.value.trim().slice(0, 160) : '';
   const shareProfile = shareToggle ? shareToggle.checked : true;
 
   try {
@@ -5101,6 +7419,7 @@ async function handleSaveProfileSettings() {
       body: JSON.stringify({
         display_name: displayName,
         avatar_url: avatarUrl,
+        bio: bio,
         share_profile: shareProfile
       })
     });
@@ -5109,19 +7428,16 @@ async function handleSaveProfileSettings() {
       if (userProfile) {
         userProfile.display_name = displayName;
         userProfile.avatar_url = avatarUrl;
+        userProfile.bio = bio;
         userProfile.share_profile = shareProfile;
       }
-      showToast('Profil-Einstellungen erfolgreich gespeichert!');
+      showToast('Profil gespeichert!');
       if (currentUser) {
         const nameToUse = displayName || currentUser.username;
         document.getElementById('my-username').innerHTML = `${escapeHtml(nameToUse)} ${getFounderBadgeHtml(currentUser.username)}`;
-        if (avatarUrl) {
-          const avatarEl = document.getElementById('my-avatar');
-          if (avatarEl) {
-            avatarEl.innerHTML = `<img src="${escapeHtml(avatarUrl)}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">`;
-          }
-        }
+        renderAvatarInto(document.getElementById('my-avatar'), currentUser.username, avatarUrl || null, '');
       }
+      await saveSessionData();
     } else {
       const err = await res.json();
       showToast(err.error || 'Fehler beim Speichern der Profil-Einstellungen.', true);
@@ -5137,7 +7453,7 @@ async function handleExportKeysBackup() {
     const jwkPriv = await window.crypto.subtle.exportKey("jwk", localKeyPair.privateKey);
 
     const backupData = {
-      app: "AegisChat",
+      app: "SQUALL",
       version: "2.0",
       timestamp: new Date().toISOString(),
       user: currentUser,
@@ -5149,7 +7465,7 @@ async function handleExportKeysBackup() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `aegischat-keys-backup-${currentUser.main_number}.json`;
+    a.download = `squall-keys-backup-${currentUser.main_number}.json`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -5512,7 +7828,8 @@ function serverMessageToOwnMsg(saved, payloadText, recipientNumber, senderNumber
     timestamp: ts,
     expiresAt: saved && saved.expires_at ? new Date(saved.expires_at).getTime() : null,
     viewOnce: !!(saved && saved.view_once),
-    status: 'sent'
+    delivered_at: saved && saved.delivered_at ? saved.delivered_at : null,
+    read_at: saved && saved.read_at ? saved.read_at : null
   };
 }
 
@@ -5620,7 +7937,9 @@ async function recordToMsgObj(record, contact) {
     timestamp: ts,
     expiresAt: record.expires_at ? new Date(record.expires_at).getTime() : null,
     viewOnce: !!record.view_once,
-    status: isOwn ? 'sent' : undefined
+    delivered_at: isOwn && record.delivered_at ? record.delivered_at : null,
+    read_at: isOwn && record.read_at ? record.read_at : null,
+    status: isOwn ? (record.read_at ? 'read' : (record.delivered_at ? 'delivered' : 'sent')) : undefined
   };
 }
 
@@ -6058,6 +8377,16 @@ async function loadAndRenderChatHistory(contactNumber, options = {}) {
     if (!options.append && activeContact && activeContact.number !== contactNumber) return;
 
     activeRoomId = data.room_id;
+    if (data.read_receipts_enabled !== undefined) {
+      const serverReadEnabled = data.read_receipts_enabled !== false;
+      if (!userProfile) userProfile = {};
+      if (userProfile.read_receipts_enabled !== serverReadEnabled) {
+        userProfile.read_receipts_enabled = serverReadEnabled;
+        saveSessionData().catch(() => {});
+        const toggle = document.getElementById('settings-read-receipts-toggle');
+        if (toggle) toggle.checked = serverReadEnabled;
+      }
+    }
     chatMetaCache[data.room_id] = { room_id: data.room_id, retention_mode: data.retention_mode, retention_seconds: data.retention_seconds };
     contactMetaCache[contactNumber] = { room_id: data.room_id, retention_mode: data.retention_mode, retention_seconds: data.retention_seconds };
     if (!options.append && contact && !contact.isSupport) syncRetentionSelector(contactMetaCache[contactNumber]);
@@ -6072,6 +8401,9 @@ async function loadAndRenderChatHistory(contactNumber, options = {}) {
           const parsed = JSON.parse(msgObj.text);
           if (parsed && (parsed.type === 'group_chat' || parsed.type === 'call-signal' || parsed.type === 'dummy_traffic')) continue;
         } catch (e) {}
+      }
+      if (record && record.id && currentUser && record.sender_id !== currentUser.id && !(contact && contact.isSupport)) {
+        queueDeliveredAck(record.id);
       }
       rendered.push({ record, msgObj });
     }
@@ -6099,6 +8431,8 @@ async function loadAndRenderChatHistory(contactNumber, options = {}) {
     historyState.nextBefore = data.next_before || null;
     historyState.loaded = true;
     updateLoadOlderButton();
+    flushDeliveredReceipts();
+    markActiveChatRead();
   } catch (err) {
     console.error('Load chat history error:', err);
     if (!options.silent) showToast(err.message || 'Chatverlauf konnte nicht geladen werden.', true);
@@ -6131,8 +8465,9 @@ function appendMessageUI(msgObj, isNew = false, options = {}) {
   }
 
   const senderMeta = escapeHtml(msgObj.type === 'own' ? `An: ${msgObj.recipient_number}` : `Von: ${msgObj.sender_number}`);
-  const isSupportMsg = msgObj.recipient_number === '11111111' || msgObj.sender_number === '11111111';
-  const tickIcon = msgObj.type === 'own' ? (isSupportMsg ? '<span class="msg-tick" title="Ticket gesendet">Ticket gesendet</span>' : '<span class="msg-tick" title="Verschlüsselt gesendet">✓✓</span>') : '';
+  const isSupportMsg = msgObj.recipient_number === '11111111' || msgObj.sender_number === '11111111' || msgObj.recipient_number === '00000000' || msgObj.sender_number === '00000000';
+  const isGroupMsg = !!(activeGroup || String(msgObj.recipient_number || '').startsWith('grp-'));
+  const tickIcon = msgObj.type === 'own' && !isGroupMsg ? buildOwnTickHtml(msgObj, isSupportMsg) : '';
   const timerBadge = msgObj.expiresAt ? '<span style="font-size: 10px; margin-right: 4px;" title="Nachrichten laufen automatisch ab"><svg class="ui-icon" style="width:12px;height:12px;"><use href="#i-clock"></use></svg></span>' : '';
   const viewOnceBadge = msgObj.viewOnce ? '<span class="msg-view-once-badge" title="Nach Ansehen löschen">1×</span>' : '';
 
@@ -6140,9 +8475,15 @@ function appendMessageUI(msgObj, isNew = false, options = {}) {
   let isFileMessage = false;
   let isVoiceMessage = false;
   let isCallEvent = false;
+  let isLocationMessage = false;
+  let isEventMessage = false;
+  let isPlainTextMessage = false;
+  let plainTextContent = '';
   let fileMeta = null;
   let voiceMeta = null;
   let callEventMeta = null;
+  let locationMeta = null;
+  let eventMeta = null;
 
   try {
     if (msgObj.text && msgObj.text.startsWith('{')) {
@@ -6153,6 +8494,12 @@ function appendMessageUI(msgObj, isNew = false, options = {}) {
       } else if (parsed && parsed.type === 'voice' && parsed.file_url) {
         isVoiceMessage = true;
         voiceMeta = parsed;
+      } else if (parsed && parsed.type === 'location' && Number.isFinite(Number(parsed.lat)) && Number.isFinite(Number(parsed.lon))) {
+        isLocationMessage = true;
+        locationMeta = parsed;
+      } else if (parsed && parsed.type === 'event') {
+        isEventMessage = true;
+        eventMeta = parsed;
       } else if (parsed && (parsed.type === 'call_event' || parsed.type === 'call-signal' || parsed.event)) {
         isCallEvent = true;
         callEventMeta = parsed;
@@ -6360,6 +8707,17 @@ function appendMessageUI(msgObj, isNew = false, options = {}) {
           }
         });
     }
+  } else if (isLocationMessage && locationMeta) {
+    const lat = Number(locationMeta.lat);
+    const lon = Number(locationMeta.lon);
+    const label = locationMeta.label || 'Standort';
+    const address = locationMeta.address || '';
+    const headerHtml = (locationMeta.label || address)
+      ? `<div style="margin-bottom:2px;"><strong>${escapeHtml(label)}</strong>${address && address !== label ? `<div style="font-size:0.85em;opacity:0.75;">${escapeHtml(address)}</div>` : ''}</div>`
+      : '';
+    messageContentHtml = `${headerHtml}${buildMapPreviewHtml(lat, lon, label, address, buildOsmLink(lat, lon))}`;
+  } else if (isEventMessage && eventMeta) {
+    messageContentHtml = buildEventCardHtml(eventMeta);
   } else if (isCallEvent && callEventMeta) {
     const isVideo = callEventMeta.call_type === 'video' || callEventMeta.type === 'video';
     const icon = isVideo
@@ -6389,7 +8747,7 @@ function appendMessageUI(msgObj, isNew = false, options = {}) {
         <div class="call-event-icon">${icon}</div>
         <div class="call-event-info">
           <span class="call-event-title">${statusText}</span>
-          <span class="call-event-sub">E2EE WebRTC Encrypted</span>
+          <span class="call-event-sub">Verschlüsselter Anruf</span>
         </div>
       </div>
     `;
@@ -6403,7 +8761,9 @@ function appendMessageUI(msgObj, isNew = false, options = {}) {
         else cleanText = 'Sichere Systemnachricht';
       } catch (e) {}
     }
-    messageContentHtml = `<div>${escapeHtml(cleanText)}</div>`;
+    isPlainTextMessage = true;
+    plainTextContent = cleanText;
+    messageContentHtml = `<div class="msg-text-content">${escapeHtmlWithLinks(cleanText)}</div>`;
   }
 
   div.innerHTML = `
@@ -6421,6 +8781,9 @@ function appendMessageUI(msgObj, isNew = false, options = {}) {
   } else {
     container.appendChild(div);
     container.scrollTop = container.scrollHeight;
+  }
+  if (isPlainTextMessage) {
+    enhancePlainTextMessage(div, plainTextContent, msgObj);
   }
 }
 
@@ -6532,7 +8895,7 @@ async function handleIncomingMessage(record, options = {}) {
         if (activeGroup && activeGroup.id === parsed.groupId) {
           appendMessageUI(groupMsgObj, true);
         } else {
-          showToast(`Neue E2EE Gruppennachricht in ${parsed.groupName || 'Gruppe'}!`);
+          showToast(`Neue Gruppennachricht in ${parsed.groupName || 'Gruppe'}!`);
         }
         return;
       }
@@ -6556,22 +8919,37 @@ async function handleIncomingMessage(record, options = {}) {
     timestamp: record.created_at ? new Date(record.created_at).getTime() : Date.now(),
     expiresAt: record.expires_at ? new Date(record.expires_at).getTime() : null,
     viewOnce: !!record.view_once,
-    status: isOwn ? 'sent' : undefined
+    delivered_at: isOwn && record.delivered_at ? record.delivered_at : null,
+    read_at: isOwn && record.read_at ? record.read_at : null,
+    status: isOwn ? (record.read_at ? 'read' : (record.delivered_at ? 'delivered' : 'sent')) : undefined
   };
 
   saveChatMessage(peerNumber, msgObj);
-  if (!isOwn) playSoundFeedback('receive');
+  if (!isOwn) {
+    playSoundFeedback('receive');
+    queueDeliveredAck(record.id);
+  }
 
   const isActiveChat = !!(activeContact && activeContact.number === peerNumber);
+  const isActiveVisible = isActiveChat && !document.hidden;
   if (isActiveChat) {
     clearUnreadFor(peerNumber);
     if (!document.getElementById(`msg-${msgObj.id}`)) {
       appendMessageUI(msgObj, true);
       if (!isOwn) scheduleViewOnceAck(record, msgObj);
     }
+    if (!isOwn && !document.hidden) markActiveChatRead();
   } else if (!isOwn) {
     incrementUnreadFor(peerNumber);
-    showToast(`Neue E2EE Nachricht von ${contact ? (contact.nickname || peerNumber) : peerNumber}!`);
+    showToast(`Neue Nachricht von ${contact ? (contact.nickname || peerNumber) : peerNumber}!`);
+  }
+  if (!isOwn && !isActiveVisible) {
+    const alreadyNotifiedByPush = consumePushNotifiedMessage(record.id);
+    const hiddenPushHandlesIt = document.hidden && pushSubscriptionActive;
+    if (!alreadyNotifiedByPush && !hiddenPushHandlesIt) {
+      const notifName = contact ? (contact.nickname || contact.display_name || contact.username || peerNumber) : peerNumber;
+      showLocalMessageNotification(peerNumber, notifName, getNotificationPreviewForMessage(msgObj));
+    }
   }
   renderContacts();
   if (msgObj.expiresAt) scheduleSelfDestruct(msgObj.id, peerNumber, msgObj.expiresAt - Date.now());
@@ -6606,6 +8984,9 @@ function handleRealtimeEvent(data) {
           console.error('Incoming message error:', err);
         });
       }
+      break;
+    case 'message_receipt':
+      handleMessageReceiptEvent(data);
       break;
     case 'message_deleted':
       if (data.id) {
@@ -6723,7 +9104,7 @@ function connectRealtimeWebSocket() {
   ws.onopen = () => {
     if (realtimeSocket !== ws) return;
     realtimeReconnectAttempts = 0;
-    setRealtimeDot(true, 'Realtime Verbindung aktiv (Durable Objects WebSocket)');
+    setRealtimeDot(true, 'Verbindung aktiv');
     if (realtimePingTimer) clearInterval(realtimePingTimer);
     realtimePingTimer = setInterval(() => {
       if (realtimeSocket && realtimeSocket.readyState === WebSocket.OPEN) {

@@ -1,9 +1,10 @@
-// AegisChat – Durable Object "RealtimeHub"
+// SQUALL – Durable Object "RealtimeHub"
 // Ein Hub pro Nutzer (idFromName("user:" + userId)). Hält die aktiven WebSocket-Verbindungen
 // (Hibernation API) und verteilt Live-Broadcasts, die der Worker nach dem D1-Insert auslöst.
 
 import { resolveUserIdFromNumber } from "./lib.js";
 import { storeEncryptedMessage, roomIdForUsers, notifyUser, getOwnedNumbers } from "./messages.js";
+import { sendPushNotification, buildMessagePushPayload } from "./push.js";
 
 export class RealtimeHub {
   constructor(ctx, env) {
@@ -131,6 +132,19 @@ export class RealtimeHub {
           notifyUser(this.env, userId, broadcastPayload),
           notifyUser(this.env, stored.recipientId, broadcastPayload)
         ]);
+        if (stored.recipientId !== userId) {
+          const senderProfile = await this.env.DB.prepare(
+            "SELECT display_name, username, share_profile FROM profiles WHERE id = ?"
+          ).bind(userId).first();
+          const isCall = data.message_type === "call" || data.type === "call";
+          this.ctx.waitUntil(sendPushNotification(this.env, stored.recipientId, buildMessagePushPayload({
+            senderProfile,
+            senderNumber: stored.senderNumber,
+            roomId: stored.roomId,
+            messageId: stored.message.id,
+            isCall
+          })));
+        }
         try {
           ws.send(JSON.stringify({ type: "sent", client_id: clientId, message: stored.message }));
         } catch (e) {}

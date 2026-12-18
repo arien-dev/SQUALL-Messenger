@@ -1,4 +1,4 @@
-// AegisChat – Push-Versand: Web-Push (VAPID + aes128gcm) und FCM HTTP v1 für die Android-App
+// SQUALL – Push-Versand: Web-Push (VAPID + aes128gcm) und FCM HTTP v1 für die Android-App
 
 import { base64UrlToUint8Array, uint8ArrayToBase64Url } from "./lib.js";
 
@@ -37,7 +37,7 @@ async function createVapidJwt(audience, subject, privateKeyB64Url, publicKeyB64U
   const payload = {
     aud: audience,
     exp: Math.floor(Date.now() / 1000) + 12 * 3600,
-    sub: subject || "mailto:admin@aegischat.internal"
+    sub: subject || "mailto:admin@squall.internal"
   };
   const enc = new TextEncoder();
   const headerB64 = uint8ArrayToBase64Url(enc.encode(JSON.stringify(header)));
@@ -110,6 +110,31 @@ async function encryptWebPushPayload(subscriptionKeys, payloadText) {
   encryptedBody.set(header, 0);
   encryptedBody.set(new Uint8Array(ciphertextBuffer), header.length);
   return encryptedBody;
+}
+
+// Baut die Push-Nutzlast für eine neue Nachricht. Klartext-Inhalte kennt der Server nicht
+// (E2EE), daher enthält die Nutzlast nur Absender-Hinweis, Chat-Ziel und Typ.
+export function buildMessagePushPayload({ senderProfile, senderNumber, roomId, messageId, isCall = false }) {
+  const sharesProfile = !senderProfile || (senderProfile.share_profile !== 0 && senderProfile.share_profile !== false);
+  const senderName = sharesProfile
+    ? String((senderProfile && (senderProfile.display_name || senderProfile.username)) || "").trim().slice(0, 60)
+    : "";
+  const chatNumber = String(senderNumber || "").trim() || null;
+  const payload = {
+    type: isCall ? "call" : "message",
+    chat_number: chatNumber,
+    room_id: roomId || null,
+    message_id: messageId || null,
+    sender_name: senderName || null
+  };
+  if (isCall) {
+    payload.title = "SQUALL Anruf";
+    payload.body = senderName ? `Eingehender Anruf von ${senderName}` : "Eingehender Anruf...";
+  } else {
+    payload.title = senderName || "SQUALL";
+    payload.body = "Neue Nachricht";
+  }
+  return payload;
 }
 
 async function sendWebPush(env, userId, payloadObj) {
@@ -230,13 +255,18 @@ async function getFcmAccessToken(serviceAccount) {
 function buildFcmMessage(token, payloadObj) {
   const type = payloadObj.type || "message";
   const isCall = type === "call";
-  const title = payloadObj.title || "AegisChat";
-  const body = payloadObj.body || (isCall ? "Eingehender verschlüsselter Anruf..." : "Neue verschlüsselte Nachricht erhalten");
+  const title = payloadObj.title || "SQUALL";
+  const body = payloadObj.body || (isCall ? "Eingehender Anruf..." : "Neue Nachricht");
   return {
     message: {
       token,
       notification: { title, body },
-      data: { type: String(type) },
+      data: {
+        type: String(type),
+        ...(payloadObj.chat_number ? { chat_number: String(payloadObj.chat_number) } : {}),
+        ...(payloadObj.room_id ? { room_id: String(payloadObj.room_id) } : {}),
+        ...(payloadObj.message_id ? { message_id: String(payloadObj.message_id) } : {})
+      },
       android: {
         priority: "high",
         ttl: isCall ? "60s" : "86400s",

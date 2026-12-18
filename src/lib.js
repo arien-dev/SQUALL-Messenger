@@ -1,4 +1,4 @@
-// AegisChat – gemeinsame Helfer für den Cloudflare Worker
+// SQUALL – gemeinsame Helfer für den Cloudflare Worker
 // (HTTP-Helfer, Auth/JWT, WebAuthn-Challenges, Passwort-Hashing, Settings, Support-Tickets)
 
 export const CORS_HEADERS = {
@@ -49,7 +49,8 @@ export function normalizeProfile(row) {
     ...row,
     share_profile: !!row.share_profile,
     is_disabled: !!row.is_disabled,
-    is_admin: !!row.is_admin
+    is_admin: !!row.is_admin,
+    read_receipts_enabled: row.read_receipts_enabled !== 0 && row.read_receipts_enabled !== false
   };
 }
 
@@ -87,7 +88,7 @@ export function validateUsername(rawUsername) {
     .replace(/!/g, "i").replace(/\|/g, "i").replace(/0/g, "o").replace(/5/g, "s")
     .replace(/\$/g, "s").replace(/7/g, "t").replace(/\+/g, "t").replace(/[^a-z0-9]/g, "");
   const blacklist = [
-    "admin", "administrator", "support", "aegis", "system", "ceo", "chef", "boss", "official",
+    "admin", "administrator", "support", "aegis", "squall", "system", "ceo", "chef", "boss", "official",
     "moderator", "mod", "root", "founder", "service", "help", "dev", "developer", "security",
     "staff", "owner"
   ];

@@ -2,13 +2,20 @@
 <html lang="de">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
-  <title>AegisChat Encrypted Messenger</title>
+  <meta name="theme-color" content="#0a101c" media="(prefers-color-scheme: dark)">
+  <meta name="application-name" content="SQUALL">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="SQUALL">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="format-detection" content="telephone=no">
+  <title>SQUALL Encrypted Messenger</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="alternate icon" href="/favicon.ico">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="manifest" href="/site.webmanifest">
   <link rel="stylesheet" href="style.css">
   <!-- QR Code Generation & Scanner Libraries -->
@@ -40,13 +47,22 @@
     <symbol id="i-unlock" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></symbol>
     <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
     <symbol id="i-calculator" viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="2"/><rect x="7" y="5" width="10" height="4" rx="1"/><line x1="8" y1="12" x2="8.01" y2="12"/><line x1="12" y1="12" x2="12.01" y2="12"/><line x1="16" y1="12" x2="16.01" y2="12"/><line x1="8" y1="16" x2="8.01" y2="16"/><line x1="12" y1="16" x2="12.01" y2="16"/><line x1="16" y1="16" x2="16.01" y2="16"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 5.66 5.66l1.71-1.71"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 3v12"/><polyline points="8 7 12 3 16 7"/><path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/></symbol>
   </svg>
 
   <!-- TOP BANNER -->
   <div id="global-banner" class="global-banner hidden">
     <div class="banner-content">
       <span id="banner-badge" class="banner-badge">Hinweis</span>
-      <span id="banner-text" class="banner-text">Willkommen bei AegisChat!</span>
+      <span id="banner-text" class="banner-text">Willkommen bei SQUALL!</span>
     </div>
     <button id="close-banner-btn" class="icon-btn banner-close-btn" aria-label="Banner Schließen">&times;</button>
   </div>
@@ -67,10 +83,10 @@
       <section class="auth-intro">
         <div class="auth-intro-head">
           <div class="brand auth-brand">
-            <div class="brand-icon">
-              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="12" r="3"/></svg>
+            <div class="brand-icon brand-icon-logo">
+              <img src="/logo-light.svg" alt="" width="38" height="38">
             </div>
-            <span class="brand-title">AegisChat</span>
+            <span class="brand-title">SQUALL</span>
           </div>
           <h1 class="auth-title">Sicher chatten.<br>Ohne Spuren.</h1>
           <p class="auth-lead">Ende-zu-Ende verschlüsselt – ohne E-Mail, Telefonnummer oder Werbe-Tracking.</p>
@@ -139,7 +155,7 @@
             <div class="form-group">
               <label for="reg-invite-code">Einladungscode</label>
               <div class="input-wrapper">
-                <input type="text" id="reg-invite-code" placeholder="z. B. AEGIS-X7K2M9" autocomplete="off">
+                <input type="text" id="reg-invite-code" placeholder="z. B. SQUALL-X7K2M9" autocomplete="off">
               </div>
             </div>
             <div class="modal-actions-btn">
@@ -163,6 +179,17 @@
             <button id="submit-register-btn" type="button" class="btn primary-btn full-width-btn">Konto erstellen</button>
             <div id="register-status" class="status-msg"></div>
           </form>
+        </div>
+
+        <div id="pwa-install-panel" class="pwa-install-panel hidden">
+          <button id="pwa-install-btn" type="button" class="pwa-install-btn">
+            <span class="pwa-install-icon" aria-hidden="true"><svg class="ui-icon"><use href="#i-download"></use></svg></span>
+            <span class="pwa-install-copy">
+              <strong id="pwa-install-btn-title">Als App installieren</strong>
+              <small id="pwa-install-btn-subtitle">Auf dem Home-Bildschirm öffnen – im Vollbild, ohne Browser-Leiste.</small>
+            </span>
+            <span class="pwa-install-arrow" aria-hidden="true">→</span>
+          </button>
         </div>
       </section>
     </div>
@@ -191,6 +218,7 @@
             <button id="open-settings-btn" type="button"><svg class="ui-icon"><use href="#i-settings"></use></svg> Einstellungen</button>
             <button id="manage-burners-btn" type="button"><svg class="ui-icon"><use href="#i-mask"></use></svg> Burner-IDs</button>
             <button id="show-qr-btn" type="button"><svg class="ui-icon"><use href="#i-camera"></use></svg> QR-Code</button>
+            <button id="install-app-btn" type="button" class="hidden"><svg class="ui-icon"><use href="#i-download"></use></svg> App installieren</button>
             <button id="open-admin-btn" type="button" class="hidden"><svg class="ui-icon"><use href="#i-shield"></use></svg> Admin-Dashboard</button>
             <button id="panic-lock-btn" type="button" class="danger-text"><svg class="ui-icon"><use href="#i-alert"></use></svg> Notfall-Sperre</button>
             <button id="logout-btn" type="button"><svg class="ui-icon"><use href="#i-logout"></use></svg> Abmelden</button>
@@ -238,26 +266,29 @@
 
         <header id="chat-header" class="chat-header hidden">
           <button id="mobile-back-btn" class="btn secondary-btn mobile-only back-nav-btn" aria-label="Zurück zur Kontaktauswahl">←</button>
-          <div class="active-user-info" id="active-user-clickable" title="Kontakt bearbeiten">
+          <div class="active-user-info" id="active-user-clickable" title="Kontaktinfo anzeigen">
             <div class="avatar" id="active-avatar">?</div>
             <div>
               <div class="active-name-row">
                 <h4 id="active-contact-name">Kontakt ID</h4>
-                <button id="edit-nickname-header-btn" class="icon-btn inline-edit-btn" title="Nickname bearbeiten"><svg class="ui-icon"><use href="#i-edit"></use></svg></button>
+                <button id="edit-nickname-header-btn" class="icon-btn inline-edit-btn" title="Kontakt bearbeiten"><svg class="ui-icon"><use href="#i-edit"></use></svg></button>
               </div>
               <span class="status-indicator">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="lock-icon"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="12" r="3"/></svg>
-                <span id="active-contact-subtext">ECDH P-256 / AES-GCM</span>
+                <span id="active-contact-subtext">Ende-zu-Ende verschlüsselt</span>
+                <span id="verified-badge" class="verified-badge hidden"><svg class="ui-icon"><use href="#i-check"></use></svg> Verifiziert</span>
                 <span id="typing-indicator" class="typing-text hidden">tippt gerade...</span>
               </span>
             </div>
           </div>
 
           <div class="chat-header-actions">
-            <button id="start-audio-call-btn" class="icon-btn call-action-btn" title="Ende-zu-Ende verschlüsselter Audio-Anruf"><svg class="ui-icon"><use href="#i-phone"></use></svg></button>
-            <button id="start-video-call-btn" class="icon-btn call-action-btn" title="Ende-zu-Ende verschlüsselter Video-Anruf"><svg class="ui-icon"><use href="#i-video"></use></svg></button>
+            <button id="start-audio-call-btn" class="icon-btn call-action-btn" title="Verschlüsselter Anruf"><svg class="ui-icon"><use href="#i-phone"></use></svg></button>
+            <button id="start-video-call-btn" class="icon-btn call-action-btn" title="Verschlüsselter Videoanruf"><svg class="ui-icon"><use href="#i-video"></use></svg></button>
             <button id="chat-options-btn" class="icon-btn" type="button" title="Chat-Optionen">⋮</button>
             <div id="chat-options-menu" class="wa-dropdown chat-options-menu hidden">
+              <button id="chat-options-contact-btn" type="button"><svg class="ui-icon"><use href="#i-info"></use></svg> Kontaktinfo</button>
+              <button id="chat-options-verify-btn" type="button"><svg class="ui-icon"><use href="#i-shield"></use></svg> Verbindung prüfen</button>
               <label for="self-destruct-select">Aufbewahrung dieses Chats</label>
               <select id="self-destruct-select" class="sender-dropdown">
                 <option value="forever">Dauerhaft speichern</option>
@@ -293,7 +324,6 @@
 
         <div class="messages-viewport-wrapper">
           <div id="messages-container" class="messages-container hidden"></div>
-          <div id="chat-watermark-overlay" class="forensic-watermark-overlay"></div>
         </div>
 
         <div id="file-preview-bar" class="file-preview-bar hidden">
@@ -323,12 +353,17 @@
           </div>
         </div>
 
+        <div id="attach-sheet" class="attach-sheet hidden" role="menu" aria-label="Anhang hinzufügen">
+          <button type="button" id="attach-event-btn" class="attach-sheet-item" role="menuitem"><span class="attach-sheet-icon"><svg class="ui-icon"><use href="#i-calendar"></use></svg></span><span><strong>Event anlegen</strong><small>Termin mit Datum, Uhrzeit & Ort</small></span></button>
+          <button type="button" id="attach-file-option-btn" class="attach-sheet-item" role="menuitem"><span class="attach-sheet-icon"><svg class="ui-icon"><use href="#i-file"></use></svg></span><span><strong>Datei / Foto</strong><small>Bild oder Dokument senden</small></span></button>
+          <button type="button" id="attach-location-btn" class="attach-sheet-item" role="menuitem"><span class="attach-sheet-icon"><svg class="ui-icon"><use href="#i-pin"></use></svg></span><span><strong>Standort</strong><small>Adresse oder Ort über OpenStreetMap</small></span></button>
+        </div>
+
         <form id="send-message-form" class="message-input-area hidden">
           <input type="file" id="file-input" class="hidden">
           <div class="input-actions-left">
-            <button type="button" id="attach-file-btn" class="icon-btn attach-btn" title="Datei / Foto anhängen"><svg class="ui-icon"><use href="#i-paperclip"></use></svg></button>
-            <button type="button" id="stego-btn" class="icon-btn stego-btn" title="Steganografie-Modus"><svg class="ui-icon"><use href="#i-image"></use></svg></button>
-            <button type="button" id="view-once-toggle-btn" class="icon-btn view-once-btn" title="View Once">1</button>
+            <button type="button" id="attach-menu-btn" class="icon-btn attach-btn" title="Anhang, Event oder Standort" aria-label="Anhang, Event oder Standort"><svg class="ui-icon"><use href="#i-paperclip"></use></svg></button>
+            <button type="button" id="view-once-toggle-btn" class="icon-btn view-once-btn" title="Einmal-Ansicht">1</button>
             <button type="button" id="mic-btn" class="icon-btn mic-btn" title="Sprachnachricht aufnehmen"><svg class="ui-icon"><use href="#i-mic"></use></svg></button>
           </div>
           <input type="text" id="message-input" placeholder="Nachricht schreiben..." autocomplete="off">
@@ -360,6 +395,10 @@
         <button id="close-new-chat-modal-btn" class="icon-btn" aria-label="Schließen">&times;</button>
       </div>
       <p class="modal-subtext" style="text-align:left; margin-bottom:14px;">Gib die 8-stellige Haupt-ID, eine Burner-ID oder einen Nutzernamen ein.</p>
+      <div id="share-target-preview" class="share-target-preview hidden">
+        <span class="share-target-label">Geteilter Inhalt – wähle einen Chat, um ihn einzufügen</span>
+        <p id="share-target-text"></p>
+      </div>
       <div class="form-group" style="width:100%;">
         <label for="peer-number-input">ID / Nutzername</label>
         <input type="text" id="peer-number-input" placeholder="z. B. 83920194" autocomplete="off">
@@ -576,7 +615,7 @@
           <h4>Globale Banner-Verwaltung</h4>
           <div class="form-group">
             <label for="admin-banner-text">Banner-Text</label>
-            <input type="text" id="admin-banner-text" placeholder="z. B. AegisChat Beta v2.0 Live!..." autocomplete="off">
+            <input type="text" id="admin-banner-text" placeholder="z. B. SQUALL Beta v2.0 Live!..." autocomplete="off">
           </div>
           <div class="admin-banner-row">
             <div class="form-group flex-1">
@@ -633,16 +672,16 @@
     </div>
   </div>
 
-  <!-- MODAL: CREATE E2EE GROUP ROOM -->
+  <!-- MODAL: GRUPPENCHAT ERSTELLEN -->
   <div id="create-group-modal" class="modal-overlay hidden">
     <div class="glass-card modal-card">
       <div class="modal-header">
-        <h3>Neuen E2EE Gruppenraum erstellen</h3>
+        <h3>Neuen Gruppenchat erstellen</h3>
         <button id="close-create-group-modal-btn" class="icon-btn" aria-label="Schließen">&times;</button>
       </div>
       <div class="modal-body" style="text-align: left;">
         <p class="modal-subtext" style="margin-bottom: 16px;">
-          Erstelle einen verschlüsselten Gruppenchat. Nachrichten werden P2P an alle hinzugefügten Gruppenmitglieder verschlüsselt gesendet.
+          Erstelle einen Gruppenchat für mehrere Kontakte.
         </p>
         <div class="form-group" style="width: 100%;">
           <label for="group-name-input">Gruppenname</label>
@@ -671,7 +710,7 @@
       </div>
       <div class="modal-body">
         <p class="modal-subtext" style="margin-bottom: 16px; text-align: left;">
-          Vergebe einen individuellen Nickname für diesen Kontakt (Zero-Knowledge Sync).
+          Vergib einen individuellen Nickname für diesen Kontakt. Er wird nur für dich gespeichert.
         </p>
         <div class="form-group" style="width: 100%;">
           <label for="nickname-number-display">Nummer / ID</label>
@@ -694,10 +733,10 @@
     <div class="glass-card modal-card onboarding-card">
       <div class="onboarding-header">
         <div class="brand">
-          <div class="brand-icon">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="12" r="3"/></svg>
+          <div class="brand-icon brand-icon-logo">
+            <img src="/logo-light.svg" alt="" width="38" height="38">
           </div>
-          <span class="brand-title">Willkommen bei AegisChat</span>
+          <span class="brand-title">Willkommen bei SQUALL</span>
         </div>
         <button id="skip-onboarding-btn" class="icon-btn" title="Einführung überspringen">&times;</button>
       </div>
@@ -709,7 +748,7 @@
           <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
         </div>
         <h3>Anonyme 8-stellige Haupt-ID & Keypair</h3>
-        <p>Dir wurde eine eindeutige 8-stellige Haupt-ID zugewiesen. Dein kryptografisches Schlüsselpaar (ECDH P-256) wurde lokal auf deinem Gerät erzeugt und dein privater Schlüssel ist mit deinem Passwort verschlüsselt.</p>
+        <p>Dir wurde eine eindeutige 8-stellige Haupt-ID zugewiesen. Deine Schlüssel wurden direkt auf deinem Gerät erzeugt und sind mit deinem Passwort geschützt.</p>
       </div>
 
       <!-- Step 2 -->
@@ -728,8 +767,8 @@
         <div class="step-icon">
           <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
         </div>
-        <h3>100% Ende-zu-Ende-Verschlüsselung & Anonymität</h3>
-        <p>Sämtliche Nachrichten werden clientseitig per AES-GCM-256 ver- und entschlüsselt. Niemand – nicht einmal die Server-Infrastruktur – kann deine Nachrichten lesen. Chatverläufe verbleiben ausschließlich lokal in deinem Browser.</p>
+        <h3>Ende-zu-Ende-Verschlüsselung & Anonymität</h3>
+        <p>Deine Nachrichten werden direkt auf deinem Gerät ver- und entschlüsselt. Niemand – auch nicht die Server-Infrastruktur – kann deine Nachrichten lesen. Du kannst die Sicherheitsnummer mit jedem Kontakt vergleichen.</p>
       </div>
 
       <div class="onboarding-dots">
@@ -749,7 +788,7 @@
   <div id="settings-modal" class="modal-overlay hidden">
     <div class="glass-card modal-card settings-card">
       <div class="modal-header">
-        <h3>Kontoeinstellungen & Datenschutz</h3>
+        <h3>Einstellungen</h3>
         <button id="close-settings-modal-btn" class="icon-btn" aria-label="Schließen">&times;</button>
       </div>
 
@@ -773,12 +812,17 @@
 
           <div class="form-group" style="margin-top: 10px;">
             <label for="settings-display-name-input">Profilname / Anzeigename</label>
-            <input type="text" id="settings-display-name-input" placeholder="z. B. Alex Aegis" maxlength="40" autocomplete="off">
+            <input type="text" id="settings-display-name-input" placeholder="z. B. Alex" maxlength="40" autocomplete="off">
           </div>
 
           <div class="form-group" style="margin-top: 10px;">
-            <label for="settings-avatar-url-input">Profilbild-URL oder Avatar (Optional)</label>
-            <input type="text" id="settings-avatar-url-input" placeholder="https://... oder Base64 Bild URL" autocomplete="off">
+            <label for="settings-avatar-url-input">Profilbild-URL (Optional)</label>
+            <input type="text" id="settings-avatar-url-input" placeholder="https://..." autocomplete="off">
+          </div>
+
+          <div class="form-group" style="margin-top: 10px;">
+            <label for="settings-bio-input">Bio / Info</label>
+            <textarea id="settings-bio-input" rows="2" maxlength="160" placeholder="Erzähl etwas über dich... (max. 160 Zeichen)" style="min-height: 64px;"></textarea>
           </div>
 
           <div class="admin-toggle-row" style="margin-top: 12px; margin-bottom: 12px;">
@@ -792,6 +836,17 @@
             </label>
           </div>
 
+          <div class="admin-toggle-row" style="margin-top: 0; margin-bottom: 12px;">
+            <div class="admin-toggle-info">
+              <span style="font-weight: 600; font-size: 13px;">Lesebestätigungen</span>
+              <p class="settings-desc">Zeigt deinem Gegenüber blaue Haken, sobald du eine Nachricht gelesen hast. Ist die Funktion aus, sendest du keine Lesebestätigungen und siehst auch keine von anderen. Die Einstellung wird sofort gespeichert.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="settings-read-receipts-toggle" checked>
+              <span class="slider round"></span>
+            </label>
+          </div>
+
           <button id="save-profile-settings-btn" class="btn primary-btn full-width-btn" style="margin-bottom: 10px;">
             <span>Profil-Einstellungen Speichern</span>
           </button>
@@ -800,6 +855,55 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
             <span>Einführungstour erneut starten</span>
           </button>
+        </div>
+
+        <!-- CARD: DARSTELLUNG & CHAT-DESIGN -->
+        <div class="settings-card-segment" id="display-settings-card">
+          <div class="settings-segment-header">
+            <svg class="ui-icon"><use href="#i-image"></use></svg>
+            <h4>Darstellung &amp; Chat-Design</h4>
+          </div>
+
+          <div class="wa-setting-row">
+            <label for="settings-font-size-range">Schriftgröße im Chat</label>
+            <div class="wa-range-row">
+              <input type="range" id="settings-font-size-range" min="12" max="22" step="0.5" value="14.5">
+              <span id="settings-font-size-value" class="wa-range-value">14.5 px</span>
+            </div>
+          </div>
+
+          <div class="wa-setting-row">
+            <label for="settings-bubble-size-range">Größe der Nachrichtenblasen</label>
+            <div class="wa-range-row">
+              <input type="range" id="settings-bubble-size-range" min="50" max="88" step="1" value="65">
+              <span id="settings-bubble-size-value" class="wa-range-value">65 %</span>
+            </div>
+          </div>
+
+          <div class="wa-setting-row">
+            <label for="settings-chat-theme-select">Chat-Design</label>
+            <select id="settings-chat-theme-select" class="sender-dropdown">
+              <option value="default">WhatsApp (Grün)</option>
+              <option value="ocean">Ozean (Blau)</option>
+              <option value="violet">Violett</option>
+              <option value="rose">Rosé</option>
+              <option value="sunset">Sonnenuntergang</option>
+              <option value="midnight">Mitternacht</option>
+            </select>
+          </div>
+
+          <div class="wa-setting-row">
+            <label for="settings-bubble-color">Eigene Blasenfarbe</label>
+            <div class="wa-color-row">
+              <input type="color" id="settings-bubble-color" value="#d9fdd3">
+              <button type="button" id="settings-bubble-color-reset" class="text-btn">Zurücksetzen</button>
+            </div>
+          </div>
+
+          <div class="wa-theme-preview" id="theme-preview">
+            <div class="wa-theme-preview-bubble own">Deine Nachricht</div>
+            <div class="wa-theme-preview-bubble other">Antwort</div>
+          </div>
         </div>
 
         <!-- CARD 2: SICHERHEIT & BACKUP -->
@@ -834,25 +938,44 @@
           <div id="passkey-status" class="status-msg"></div>
         </div>
 
-        <!-- CARD 3: PUSH BENACHRICHTIGUNGEN -->
-        <div class="settings-card-segment">
+        <!-- CARD 3: BENACHRICHTIGUNGEN -->
+        <div class="settings-card-segment" id="notifications-settings-card">
           <div class="settings-segment-header">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-            <h4>Push-Benachrichtigungen</h4>
+            <h4>Benachrichtigungen</h4>
           </div>
-          <div class="admin-toggle-row" style="margin-bottom: 8px;">
+          <p class="settings-desc" style="margin-bottom: 10px;">Neue Nachrichten, Anrufe und Kontakte melden sich auf diesem Gerät – auch wenn die App geschlossen ist. Ein Tipp auf die Benachrichtigung öffnet direkt den richtigen Chat.</p>
+          <div class="admin-toggle-row" style="margin-bottom: 6px;">
             <div class="admin-toggle-info">
               <span style="font-weight: 600; font-size: 13px;">Push-Benachrichtigungen aktivieren</span>
-              <p class="settings-desc">Informiert dich über wichtige Ereignisse (Nachrichten & Anrufe) auch im Hintergrund.</p>
+              <p class="settings-desc">Informiert dich über wichtige Ereignisse (Nachrichten &amp; Anrufe) auch im Hintergrund.</p>
             </div>
             <label class="switch">
               <input type="checkbox" id="settings-push-toggle">
               <span class="slider round"></span>
             </label>
           </div>
+          <p id="push-status-text" class="settings-desc push-status-text">Status wird geladen…</p>
+
+          <div class="admin-toggle-row" style="margin-top: 12px; margin-bottom: 6px;">
+            <div class="admin-toggle-info">
+              <span style="font-weight: 600; font-size: 13px;">Nachrichtenvorschau anzeigen</span>
+              <p class="settings-desc">Zeigt den entschlüsselten Nachrichtentext in Benachrichtigungen, solange SQUALL auf diesem Gerät geöffnet ist. Standardmäßig aus. Aus der Ferne sendet SQUALL nur einen allgemeinen Hinweis ohne Klartext.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="settings-notification-preview-toggle">
+              <span class="slider round"></span>
+            </label>
+          </div>
+
+          <button id="push-test-btn" type="button" class="btn secondary-btn full-width-btn" style="margin-top: 10px;">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+            <span>Test-Benachrichtigung senden</span>
+          </button>
+
           <div id="ios-pwa-notice" class="settings-info-box hidden" style="margin-top: 8px;">
             <p class="settings-desc" style="margin: 0; font-size: 12px; color: var(--text-bright);">
-              <strong>iOS / Safari Hinweis:</strong> Um Push-Benachrichtigungen auf iOS zu empfangen, füge AegisChat in Safari über das Teilen-Menü (<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align: middle;"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>) <strong>"Zum Home-Bildschirm"</strong> hinzu.
+              <strong>iOS / Safari Hinweis:</strong> Um Push-Benachrichtigungen auf iOS zu empfangen, füge SQUALL in Safari über das Teilen-Menü (<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align: middle;"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>) <strong>"Zum Home-Bildschirm"</strong> hinzu.
             </p>
           </div>
         </div>
@@ -867,7 +990,7 @@
           <div class="form-group" style="margin-bottom: 8px;">
             <label for="stealth-mode-select">Tarnungs-Profil wählen</label>
             <select id="stealth-mode-select" class="sender-dropdown" style="width: 100%;">
-              <option value="off">Deaktiviert (AegisChat Messenger)</option>
+              <option value="off">Deaktiviert (SQUALL Messenger)</option>
               <option value="calculator">Taschenrechner</option>
               <option value="notes">Meine Notizen</option>
             </select>
@@ -878,13 +1001,13 @@
         <div class="settings-card-segment">
           <div class="settings-segment-header">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="12" r="3"/></svg>
-            <h4>High-End Sicherheit & Seitenkanal-Schutz</h4>
+            <h4>Sicherheit & Schutz</h4>
           </div>
 
           <div class="admin-toggle-row">
             <div class="admin-toggle-info">
-              <span style="font-weight: 600; font-size: 13px;">Dynamic Message Padding</span>
-              <p class="settings-desc">Füllt jede Nachricht vor der Verschlüsselung auf eine feste Einheitsgröße auf (Seitenkanal-Schutz gegen Paketgrößen-Analyse).</p>
+              <span style="font-weight: 600; font-size: 13px;">Nachrichtengröße ausgleichen</span>
+              <p class="settings-desc">Füllt Nachrichten auf eine einheitliche Größe auf, damit die Länge keine Rückschlüsse erlaubt.</p>
             </div>
             <label class="switch">
               <input type="checkbox" id="settings-padding-toggle">
@@ -894,8 +1017,8 @@
 
           <div class="admin-toggle-row">
             <div class="admin-toggle-info">
-              <span style="font-weight: 600; font-size: 13px;">Dynamisches Wasserzeichen im Chat (Anti-Leak Schutz)</span>
-              <p class="settings-desc">Zeigt ein leicht transparentes, sich langsam bewegendes Wasserzeichen mit User-ID und Zeitstempel im Chatfenster an.</p>
+              <span style="font-weight: 600; font-size: 13px;">Wasserzeichen im Chat</span>
+              <p class="settings-desc">Zeigt ein dezentes Wasserzeichen mit deiner ID und Uhrzeit im Chat und in der Bildansicht. Standardmäßig aus.</p>
             </div>
             <label class="switch">
               <input type="checkbox" id="settings-watermark-toggle">
@@ -1063,12 +1186,11 @@
       </div>
       <div class="lightbox-body" style="position: relative; overflow: hidden;">
         <img id="lightbox-img" src="" alt="Vorschau">
-        <div id="lightbox-watermark-overlay" class="forensic-watermark-overlay"></div>
       </div>
     </div>
   </div>
 
-  <!-- MODAL: E2EE AUDIO / VIDEO CALL OVERLAY (WhatsApp-Style) -->
+  <!-- MODAL: ANRUF-OVERLAY (WhatsApp-Style) -->
   <div id="call-modal" class="modal-overlay call-overlay hidden" role="dialog" aria-modal="true" aria-label="Verschlüsselter Anruf">
     <div class="call-card">
 
@@ -1203,6 +1325,123 @@
     </div>
   </div>
 
+  <!-- MODAL: EVENT ANLEGEN -->
+  <div id="event-modal" class="modal-overlay hidden">
+    <div class="glass-card modal-card wa-modal wa-action-sheet event-modal-card">
+      <div class="modal-header">
+        <h3>Event anlegen</h3>
+        <button id="close-event-modal-btn" class="icon-btn" aria-label="Schließen">&times;</button>
+      </div>
+      <div class="form-group">
+        <label for="event-title-input">Titel</label>
+        <input type="text" id="event-title-input" maxlength="80" placeholder="z. B. Treffen am Samstag" autocomplete="off">
+      </div>
+      <div class="wa-form-row">
+        <div class="form-group">
+          <label for="event-date-input">Datum</label>
+          <input type="date" id="event-date-input">
+        </div>
+        <div class="form-group">
+          <label for="event-time-input">Uhrzeit</label>
+          <input type="time" id="event-time-input">
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="event-location-input">Ort (optional)</label>
+        <input type="text" id="event-location-input" maxlength="120" placeholder="Adresse oder Ort" autocomplete="off">
+      </div>
+      <div class="form-group">
+        <label for="event-description-input">Beschreibung (optional)</label>
+        <textarea id="event-description-input" rows="3" maxlength="500" placeholder="Weitere Details..."></textarea>
+      </div>
+      <div class="wa-modal-actions">
+        <button id="send-event-btn" type="button" class="btn primary-btn">Event senden</button>
+        <button id="cancel-event-btn" type="button" class="btn secondary-btn">Abbrechen</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: STANDORT SENDEN (OPENSTREETMAP) -->
+  <div id="location-modal" class="modal-overlay hidden">
+    <div class="glass-card modal-card wa-modal wa-action-sheet location-modal-card">
+      <div class="modal-header">
+        <h3>Standort senden</h3>
+        <button id="close-location-modal-btn" class="icon-btn" aria-label="Schließen">&times;</button>
+      </div>
+      <div class="form-group">
+        <label for="location-search-input">Adresse suchen (OpenStreetMap)</label>
+        <div class="wa-search-row">
+          <input type="text" id="location-search-input" placeholder="Straße, Hausnummer, Stadt" autocomplete="off">
+          <button id="location-search-btn" type="button" class="btn primary-btn wa-inline-btn">Suchen</button>
+        </div>
+      </div>
+      <button id="location-my-position-btn" type="button" class="btn secondary-btn full-width-btn wa-location-btn"><svg class="ui-icon"><use href="#i-pin"></use></svg> <span>Meinen Standort verwenden</span></button>
+      <div id="location-search-results" class="wa-location-results hidden"></div>
+      <div id="location-preview" class="wa-map-preview hidden"></div>
+      <div id="location-selected-label" class="wa-location-label hidden"></div>
+      <div class="wa-modal-actions">
+        <button id="send-location-btn" type="button" class="btn primary-btn" disabled>Standort senden</button>
+        <button id="cancel-location-btn" type="button" class="btn secondary-btn">Abbrechen</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: KONTAKTINFO / KONTAKTKARTE -->
+  <div id="contact-card-modal" class="modal-overlay hidden">
+    <div class="glass-card modal-card wa-modal contact-card-modal">
+      <div class="modal-header">
+        <h3>Kontaktinfo</h3>
+        <button id="close-contact-card-btn" class="icon-btn" aria-label="Schließen">&times;</button>
+      </div>
+      <div id="contact-card-body">
+        <div class="contact-card-hero">
+          <div class="avatar contact-card-avatar" id="contact-card-avatar">?</div>
+          <h4 id="contact-card-name">Kontakt</h4>
+          <p id="contact-card-number" class="contact-card-number"></p>
+          <p id="contact-card-bio" class="contact-card-bio"></p>
+          <div id="contact-card-verified" class="contact-verified-row"></div>
+        </div>
+        <div class="contact-card-actions">
+          <button id="contact-card-edit-btn" type="button" class="contact-card-action"><svg class="ui-icon"><use href="#i-edit"></use></svg><span>Bearbeiten</span></button>
+          <button id="contact-card-verify-btn" type="button" class="contact-card-action"><svg class="ui-icon"><use href="#i-shield"></use></svg><span>Verbindung prüfen</span></button>
+          <button id="contact-card-call-btn" type="button" class="contact-card-action"><svg class="ui-icon"><use href="#i-phone"></use></svg><span>Anruf</span></button>
+          <button id="contact-card-delete-btn" type="button" class="contact-card-action danger"><svg class="ui-icon"><use href="#i-trash"></use></svg><span>Entfernen</span></button>
+        </div>
+        <div id="contact-card-security" class="contact-card-security"></div>
+        <div class="contact-card-tabs" role="tablist">
+          <button type="button" class="contact-tab-btn active" data-contact-tab="all">Alle</button>
+          <button type="button" class="contact-tab-btn" data-contact-tab="media">Medien</button>
+          <button type="button" class="contact-tab-btn" data-contact-tab="files">Dateien</button>
+          <button type="button" class="contact-tab-btn" data-contact-tab="links">Links</button>
+          <button type="button" class="contact-tab-btn" data-contact-tab="places">Orte</button>
+        </div>
+        <div id="contact-card-content" class="contact-card-content"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: VERBINDUNG PRÜFEN (SICHERHEITSNUMMER) -->
+  <div id="security-modal" class="modal-overlay hidden">
+    <div class="glass-card modal-card wa-modal security-modal-card">
+      <div class="modal-header">
+        <h3>Verbindung prüfen</h3>
+        <button id="close-security-modal-btn" class="icon-btn" aria-label="Schließen">&times;</button>
+      </div>
+      <div class="security-body">
+        <div class="security-shield"><svg class="ui-icon"><use href="#i-shield"></use></svg></div>
+        <p class="security-desc">Vergleiche diese Sicherheitsnummer mit deinem Gegenüber – persönlich oder in einem anderen vertrauenswürdigen Kanal. Stimmt sie überein, ist eure Verbindung sicher und nicht manipuliert.</p>
+        <div id="security-peer-name" class="security-peer-name"></div>
+        <div id="security-code-grid" class="security-code-grid"></div>
+        <div id="security-status-box" class="security-status-box"></div>
+        <div class="security-fingerprints" id="security-fingerprints"></div>
+        <div class="wa-modal-actions">
+          <button id="security-verify-btn" type="button" class="btn primary-btn">Als verifiziert markieren</button>
+          <button id="security-close-btn" type="button" class="btn secondary-btn">Schließen</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- MODAL: AUTO-SESSION LOCK SCREEN OVERLAY -->
   <div id="auto-lock-overlay" class="modal-overlay auto-lock-overlay hidden">
     <div class="glass-card modal-card auto-lock-card" style="text-align: center; max-width: 380px;">
@@ -1212,7 +1451,7 @@
         </div>
         <h2>Session Gesperrt</h2>
       </div>
-      <p class="modal-subtext" style="margin-bottom: 18px;">AegisChat wurde wegen Inaktivität automatisch gesperrt. Bitte Passwort eingeben um fortzufahren.</p>
+      <p class="modal-subtext" style="margin-bottom: 18px;">SQUALL wurde wegen Inaktivität automatisch gesperrt. Bitte Passwort eingeben um fortzufahren.</p>
       <form id="auto-lock-form" onsubmit="return false;">
         <div class="form-group">
           <input type="password" id="auto-lock-password-input" placeholder="Dein Passwort..." required style="text-align: center;">
@@ -1221,6 +1460,52 @@
           <svg class="ui-icon"><use href="#i-unlock"></use></svg> <span>Session entsperren</span>
         </button>
       </form>
+    </div>
+  </div>
+
+  <!-- MODAL: APP INSTALLATION (PWA) -->
+  <div id="pwa-install-modal" class="modal-overlay hidden">
+    <div class="glass-card modal-card pwa-install-modal-card" role="dialog" aria-modal="true" aria-labelledby="pwa-install-modal-title">
+      <div class="modal-header">
+        <h3 id="pwa-install-modal-title">SQUALL als App installieren</h3>
+        <button id="close-pwa-install-modal-btn" class="icon-btn" type="button" aria-label="Schließen">&times;</button>
+      </div>
+      <div class="pwa-install-hero">
+        <div class="pwa-install-app-icon"><img src="/icon-192.png" alt="" width="56" height="56"></div>
+        <div>
+          <strong>SQUALL Messenger</strong>
+          <p>Öffne SQUALL direkt vom Home-Bildschirm – im Vollbild und ohne Browser-Leiste.</p>
+        </div>
+      </div>
+
+      <div id="pwa-steps-ios" class="pwa-steps hidden">
+        <ol>
+          <li><span class="pwa-step-num">1</span><div><strong>Teilen-Menü öffnen</strong><small>Tippe in Safari unten auf das Teilen-Symbol <svg class="ui-icon pwa-inline-icon"><use href="#i-share"></use></svg> (Quadrat mit Pfeil nach oben).</small></div></li>
+          <li><span class="pwa-step-num">2</span><div><strong>„Zum Home-Bildschirm“ wählen</strong><small>Scrolle im Menü nach unten und tippe auf „Zum Home-Bildschirm“.</small></div></li>
+          <li><span class="pwa-step-num">3</span><div><strong>„Hinzufügen“ antippen</strong><small>SQUALL erscheint dann mit dem App-Symbol auf deinem Home-Bildschirm.</small></div></li>
+        </ol>
+        <p class="pwa-install-note">Hinweis: Auf dem iPhone funktioniert das Hinzufügen nur in Safari.</p>
+      </div>
+
+      <div id="pwa-steps-android" class="pwa-steps hidden">
+        <ol>
+          <li><span class="pwa-step-num">1</span><div><strong>Browser-Menü öffnen</strong><small>Tippe oben rechts auf das Menü-Symbol (⋮).</small></div></li>
+          <li><span class="pwa-step-num">2</span><div><strong>„App installieren“ wählen</strong><small>Je nach Browser heißt der Punkt auch „Zum Startbildschirm hinzufügen“.</small></div></li>
+          <li><span class="pwa-step-num">3</span><div><strong>Installation bestätigen</strong><small>SQUALL liegt danach als App auf deinem Home-Bildschirm.</small></div></li>
+        </ol>
+      </div>
+
+      <div id="pwa-steps-desktop" class="pwa-steps hidden">
+        <ol>
+          <li><span class="pwa-step-num">1</span><div><strong>Installations-Symbol suchen</strong><small>In Chrome oder Edge findest du es rechts in der Adressleiste.</small></div></li>
+          <li><span class="pwa-step-num">2</span><div><strong>Alternativ das Browser-Menü öffnen</strong><small>Wähle „App installieren“ oder „Diese Seite als App installieren“.</small></div></li>
+          <li><span class="pwa-step-num">3</span><div><strong>Installation bestätigen</strong><small>SQUALL startet danach in einem eigenen Fenster – auch über Startmenü oder Dock.</small></div></li>
+        </ol>
+      </div>
+
+      <p class="pwa-install-note">Nach der Installation kannst du Links und Text direkt aus anderen Apps an SQUALL teilen, App-Verknüpfungen für neue Chats oder Einstellungen nutzen und Benachrichtigungen mit einem Tipp im richtigen Chat öffnen.</p>
+
+      <button id="pwa-install-modal-close-btn" type="button" class="btn primary-btn full-width-btn pwa-install-done-btn">Verstanden</button>
     </div>
   </div>
 
