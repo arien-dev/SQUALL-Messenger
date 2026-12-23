@@ -1,4 +1,4 @@
-# SQUALL – E2EE Messenger auf Cloudflare
+# SQUALL – E2EE Messenger 
 
 <img src="logo-full.png" alt="SQUALL Chat" width="220">
 
