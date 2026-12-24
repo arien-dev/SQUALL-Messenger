@@ -6,6 +6,7 @@ Ende-zu-Ende-verschlüsselter Messenger auf Basis von **Cloudflare Workers**, **
 
 - **Live-Web-App:** [squall.arien-dev.de](https://squall.arien-dev.de)
 - **Android-Repo:** [arien-dev/squall-android](https://github.com/arien-dev/squall-android)
+- **Linux-Client**  [arien-dev/squall-linux](https://github.com/arien-dev/squall-linux)
 
 ## Architektur
 
