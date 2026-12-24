@@ -8,10 +8,10 @@
   <link rel="stylesheet" href="/style.css">
   <style>
     .legal-container {
-      max-width: 800px;
+      max-width: 820px;
       margin: 40px auto;
       padding: 32px;
-      line-height: 1.6;
+      line-height: 1.65;
     }
     .legal-header {
       margin-bottom: 24px;
@@ -37,6 +37,17 @@
       font-size: 14px;
       margin-bottom: 8px;
     }
+    .legal-section ul {
+      padding-left: 22px;
+      list-style: disc;
+    }
+    .legal-note {
+      font-size: 12px;
+      color: var(--text-muted);
+      border: 1px solid var(--border-glass);
+      border-radius: 12px;
+      padding: 12px 16px;
+    }
     .back-link {
       display: inline-flex;
       align-items: center;
@@ -59,27 +70,112 @@
 
     <div class="legal-header">
       <h1>Datenschutzerklärung (DSGVO)</h1>
-      <p style="color: var(--text-muted); font-size: 13px;">Datenschutz nach dem Prinzip der Datenminimierung</p>
+      <p style="color: var(--text-muted); font-size: 13px;">Entwurfsstand: Dezember 2026 · Datenschutz nach dem Prinzip der Datenminimierung</p>
     </div>
 
     <div class="legal-section">
-      <h2>1. Datenschutz auf einen Blick</h2>
-      <p>SQUALL ist nach dem Prinzip des Datenminimalismus konzipiert. Es werden weder E-Mail-Adressen, Klarnamen noch Telefonnummern erhoben. Die Kommunikation erfolgt Ende-zu-Ende-verschlüsselt direkt zwischen den Endgeräten.</p>
+      <h2>1. Verantwortlicher</h2>
+      <p>Verantwortlich für die Verarbeitung personenbezogener Daten im Sinne von Art. 4 Nr. 7 DSGVO ist der Betreiber der SQUALL-Dienste (Angaben gemäß Impressum: <a href="/impressum.html" style="color: var(--accent-cyan);">/impressum.html</a>; Anschrift, Vertretungsberechtigte und ggf. Datenschutzbeauftragte sind dort mit gültigen Kontaktdaten hinterlegt). Anfragen zum Datenschutz richtest du bitte an die im Impressum genannte E-Mail-Adresse mit dem Betreff „Datenschutz“.</p>
     </div>
 
     <div class="legal-section">
-      <h2>2. Ende-zu-Ende-Verschlüsselung &amp; Schlüsselspeicherung</h2>
-      <p>Sämtliche Nachrichten, Sprachnachrichten und Medienanhänge werden lokal auf Ihrem Endgerät Ende-zu-Ende verschlüsselt. Private Schlüssel verbleiben ausschließlich verschlüsselt in Ihrer Browser-Sitzung und verlassen zu keinem Zeitpunkt Ihr Gerät.</p>
+      <h2>2. Datenschutz auf einen Blick</h2>
+      <p>SQUALL ist nach dem Prinzip der Datenminimierung konzipiert. Es werden weder E-Mail-Adressen, Klarnamen noch Telefonnummern vorgeschrieben; die Anmeldung erfolgt über einen frei wählbaren Nutzernamen und eine 8-stellige Kennung (Haupt-ID) sowie optional über Passkeys. Nachrichten, Sprachnachrichten und Medienanhänge werden im Browser bzw. in der Android-App Ende-zu-Ende verschlüsselt, bevor sie an den Server übertragen werden.</p>
     </div>
 
     <div class="legal-section">
-      <h2>3. Speicherung &amp; Aufbewahrung</h2>
-      <p>Nachrichten werden ausschließlich verschlüsselt gespeichert und in Echtzeit zugestellt. Standardmäßig bleiben Chats dauerhaft erhalten. Pro Chat kann eine Aufbewahrungsdauer (1 Stunde, 24 Stunden, 7 Tage oder 30 Tage), „Nach Ansehen löschen“ oder „Dauerhaft speichern“ eingestellt werden. Abgelaufene Nachrichten werden automatisch entfernt (regelmäßige Bereinigung + sofortige Entfernung bei „Nach Ansehen löschen“). Zusätzlich können Sie einzelne oder alle Chats jederzeit in den Einstellungen löschen.</p>
+      <h2>3. Kategorien verarbeiteter Daten</h2>
+      <ul>
+        <li><strong>Kontodaten:</strong> Nutzername, 8-stellige Haupt-ID (und von dir erzeugte Einweg-/Burner-IDs), Passwort-Hash (Argon2id; bestehende Konten ggf. noch PBKDF2-SHA-256), Zeitpunkt der Registrierung, Rollen-/Statusflags, Profilangaben (Anzeigename, Bio, Freigabeeinstellungen, verschlüsseltes Profilbild).</li>
+        <li><strong>Kryptografische Daten:</strong> öffentlicher Schlüssel, verschlüsselter privater Schlüssel (Ciphertext; der Server speichert keine entschlüsselbaren Schlüssel), bei Passkeys die WebAuthn-Credential-ID und der öffentliche Schlüssel des Authenticators, Prekey-/Schlüsselbund-Metadaten, Signatur-/Fingerprint-Daten.</li>
+        <li><strong>Kommunikationsdaten:</strong> Ende-zu-Ende-verschlüsselte Nachrichteninhalte (Ciphertext, Nonce/IV, Nachrichtentyp und -zeitpunkt), verschlüsselte Medienobjekte in R2, Aufbewahrungseinstellungen, Zustell-/Lesebestätigungen (abschaltbar). Der Server kann Nachrichteninhalte nicht entschlüsseln.</li>
+        <li><strong>Metadaten:</strong> Kennungen von Absender/Empfänger, Raum-/Chat-Kennungen, Zeitstempel, Geräte-/Push-Token, IP-Adresse und technische Anfrage-Logs (nur soweit für Betrieb und Missbrauchsabwehr erforderlich).</li>
+        <li><strong>Support-Daten:</strong> Ticket-Kennung, Kategorie, Support-Nachrichten (nach Umstellung Ende-zu-Ende-verschlüsselt), Status und Bearbeitungszeitpunkt; keine Klartext-Nutzernummer in neuen Tickets.</li>
+        <li><strong>Lokale Daten:</strong> Sitzungsdaten, lokale Einstellungen (z. B. Darstellung, Stealth-Modus, Dead-Man-Switch), Verifikationsstatus von Kontakten. Private Schlüssel werden lokal nur verschlüsselt gespeichert; ein unverschlüsselter Schlüssel in localStorage findet nach dem Update nicht mehr statt.</li>
+      </ul>
     </div>
 
     <div class="legal-section">
-      <h2>4. Push-Benachrichtigungen</h2>
-      <p>Sofern Sie Push-Benachrichtigungen aktivieren, wird ein anonymer Web-Push-Token verarbeitet. Nachrichten-Inhalte werden in Push-Payloads anonymisiert übermittelt ("Neue Nachricht empfangen"), ohne sensible Daten offenzulegen.</p>
+      <h2>4. Zwecke und Rechtsgrundlagen</h2>
+      <ul>
+        <li><strong>Bereitstellung des Messengers, Kontoverwaltung, Nachrichtenübermittlung</strong> – Art. 6 Abs. 1 lit. b DSGVO (Vertrag/Vertragsanbahnung).</li>
+        <li><strong>Sicherheit, Missbrauchs- und Betrugsabwehr, technische Protokollierung</strong> – Art. 6 Abs. 1 lit. f DSGVO (berechtigtes Interesse an einem sicheren Dienst); Interessenabwägung, Logs werden kurzlebig gehalten.</li>
+        <li><strong>Support-Bearbeitung</strong> – Art. 6 Abs. 1 lit. b DSGVO bzw. lit. f DSGVO bei Supportanfragen ohne Vertragsbezug.</li>
+        <li><strong>Push-Benachrichtigungen</strong> – Art. 6 Abs. 1 lit. a DSGVO (Einwilligung durch Aktivierung; jederzeit widerrufbar) bzw. lit. b für Anrufsignale.</li>
+        <li><strong>Standort-/Adresssuche und Kartenanzeige</strong> – Art. 6 Abs. 1 lit. b/f DSGVO; nur bei aktiver Nutzung und mit deiner Eingabe.</li>
+        <li><strong>Rechtsverpflichtungen/Aufbewahrung</strong> – Art. 6 Abs. 1 lit. c DSGVO, soweit gesetzliche Pflichten bestehen.</li>
+      </ul>
+      <p>Eine darüber hinausgehende Nutzung, insbesondere Werbung oder Profiling, findet nicht statt; es werden keine Cookies zu Tracking-Zwecken und keine Analyse-Tools eingesetzt.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>5. Ende-zu-Ende-Verschlüsselung und Schlüsselspeicherung</h2>
+      <p>Nachrichten, Sprachnachrichten und Medien werden auf deinem Endgerät Ende-zu-Ende verschlüsselt. Der Server speichert bei Passwortkonten ausschließlich den mit deinem Passwort abgeleiteten, <em>verschlüsselten</em> privaten Schlüssel (Ciphertext mit Salz, IV und authentisiertem Verschlüsselungsverfahren). Ohne dein Passwort kann der Server diesen Ciphertext nicht entschlüsseln. Bei Passkeys wird der private Geräteschlüssel ausschließlich im Authenticator (z. B. Secure Enclave/TPM) deines Geräts erzeugt und gespeichert; der Server erhält nur den öffentlichen Schlüssel. Ein Vault-Schlüssel zur Entschlüsselung deines verschlüsselten Schlüsselbunds wird lokal abgeleitet (WebAuthn-PRF bzw. Passwort-KDF) und nicht im Klartext an den Server übertragen. Die lokale Sitzung hält entschlüsselte Schlüssel nur im Arbeitsspeicher; Sitzungsdaten werden beim Abmelden oder bei der Notfall-Sperre gelöscht.</p>
+      <p>Zusätzlich geplante Sicherheitsnummern (Fingerprints) und eine optionale QR-Verifikation dienen der Überprüfung von Schlüsseländerungen. Bei einer Änderung des Gegenüberschlüssels wird gewarnt, bevor neue Nachrichten versendet werden.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>6. Speicherung, Aufbewahrung und Löschung</h2>
+      <p>Nachrichten werden ausschließlich verschlüsselt in der Datenbank gespeichert. Standardmäßig bleiben Chats dauerhaft erhalten; pro Chat kannst du eine Aufbewahrungsdauer (1 Stunde, 24 Stunden, 7 Tage oder 30 Tage), „Nach Ansehen löschen“ oder „Dauerhaft speichern“ einstellen. Abgelaufene Nachrichten werden automatisch durch einen regelmäßigen Bereinigungsjob (alle 15 Minuten) sowie sofort bei „Nach Ansehen löschen“ entfernt. Einzelne oder alle Chats kannst du jederzeit in den Einstellungen löschen; technische Sicherungen (D1-Time-Travel/Backups, R2-Lebenszyklus) können gelöschte Daten für einen begrenzten Zeitraum von in der Regel bis zu 30 Tagen noch enthalten, bevor sie automatisch verfallen. Beim Löschen deines Kontos werden Profil, Nachrichten, Kontakte, Passkeys, Push-Tokens, Einweg-IDs, Support-Tickets und zugehörige R2-Medienobjekte gelöscht; gesetzliche Aufbewahrungspflichten bleiben unberührt.</p>
+      <p>Nicht mehr benötigte Server-Logs werden nach spätestens 14 Tagen gelöscht, sofern sie nicht zur Aufklärung eines konkreten Sicherheitsvorfalls benötigt werden. WebAuthn-Challenges verfallen nach wenigen Minuten.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>7. Empfänger und Auftragsverarbeiter</h2>
+      <p>Wir setzen sorgfältig ausgewählte Dienstleister ein und schließen mit ihnen Auftragsverarbeitungsverträge (Art. 28 DSGVO) ab:</p>
+      <ul>
+        <li><strong>Cloudflare, Inc. (USA):</strong> Hosting des Workers, D1-Datenbank, R2-Speicher und Durable Objects für Echtzeitverbindungen; Verarbeitung als Auftragsverarbeiter auf Basis eines AVV und geeigneter Garantien (EU-Standardvertragsklauseln und/oder EU-US Data Privacy Framework, soweit zertifiziert).</li>
+        <li><strong>Google LLC / Firebase (USA):</strong> ausschließlich für Push-Benachrichtigungen in der Android-App (FCM); verarbeitet werden Geräte-Token und technische Push-Metadaten, keine Nachrichteninhalte. Nur aktiv, wenn du Push in der Android-App aktivierst.</li>
+        <li><strong>Web-Push-Dienste der Browser-/Gerätehersteller:</strong> Übermittlung anonymisierter Push-Signale an deinen Browser; Inhalte werden nicht im Klartext übermittelt.</li>
+        <li><strong>OpenStreetMap/Nominatim:</strong> Bei aktiver Adress- oder Standortsuche werden Suchbegriffe bzw. Koordinaten serverseitig an den Nominatim-Dienst übermittelt, um Adressen/Orte aufzulösen; deine IP-Adresse wird dabei nicht direkt an Nominatim weitergegeben. Linksvorschauen rufen Ziel-URLs serverseitig ab; dabei sieht der Zielserver die IP des SQUALL-Servers, nicht deine.</li>
+        <li><strong>Eigene TURN-/STUN-Infrastruktur</strong> für Sprach-/Videoanrufe; Relay-Server sehen technisch bedingt die Verbindungs-IP. Eine Weitergabe an Google-STUN findet nach dem Update nicht mehr statt.</li>
+        <li><strong>Administratoren/Support:</strong> Zugriff nur im Rahmen der Aufgabenerfüllung, rollenbasiert beschränkt und protokolliert; Support-Inhalte sind nach Umstellung Ende-zu-Ende verschlüsselt.</li>
+      </ul>
+      <p>Eine Weitergabe an sonstige Dritte erfolgt nur, wenn du einwilligst, dies gesetzlich vorgeschrieben ist oder zur Rechtsverfolgung erforderlich ist.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>8. Drittlandverarbeitung</h2>
+      <p>Die genannten Anbieter Cloudflare und Google verarbeiten Daten auch in den USA. Die Übermittlung erfolgt auf Grundlage geeigneter Garantien nach Art. 46 DSGVO (EU-Standardvertragsklauseln) und – soweit der Anbieter zertifiziert ist – des EU-US Data Privacy Framework (Art. 45 DSGVO). Du kannst bei uns eine Kopie der einschlägigen Garantien anfordern. Weitere Informationen findest du in den Datenschutzhinweisen der Anbieter.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>9. Push-Benachrichtigungen</h2>
+      <p>Sofern du Push-Benachrichtigungen aktivierst, wird ein Push-Token (Web-Push-Abonnement bzw. FCM-Geräte-Token) verarbeitet und deinem Konto zugeordnet, damit Benachrichtigungen zugestellt werden können. Die Nutzlast enthält keine Nachrichteninhalte, standardmäßig keine Klarnamen und keine Haupt-IDs; angezeigt wird ein generischer Hinweis („Neue Nachricht“). Du kannst Push jederzeit in den Einstellungen deaktivieren oder das Token beim Abmelden entfernen lassen.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>10. Berechtigungen der Android-App</h2>
+      <p>Die Android-App fragt Kamera und Mikrofon nur für Anrufe, Sprachnachrichten, QR-Scans und Dateiaufnahmen an. Benachrichtigungen werden nur mit deiner Einwilligung aktiviert. Die App nutzt keine Standortberechtigung im Hintergrund; Standortsuche erfolgt nur durch deine Eingabe. Eine gesicherte TLS-Verbindung mit Zertifikats-Pinning schützt die Verbindung zum Server.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>11. Deine Rechte</h2>
+      <ul>
+        <li>Auskunft über die verarbeiteten Daten (Art. 15 DSGVO),</li>
+        <li>Berichtigung unrichtiger Daten (Art. 16 DSGVO) – direkt in den Profileinstellungen möglich,</li>
+        <li>Löschung (Art. 17 DSGVO) – über „Konto löschen“ in den Einstellungen; Backups verfallen automatisch,</li>
+        <li>Einschränkung der Verarbeitung (Art. 18 DSGVO),</li>
+        <li>Datenübertragbarkeit (Art. 20 DSGVO) – Export deiner Profil-, Kontakt- und Schlüsseldaten ist vorgesehen/vorhanden; Ende-zu-Ende-verschlüsselte Inhalte können wir nur als Ciphertext bereitstellen, da wir sie nicht entschlüsseln können,</li>
+        <li>Widerspruch gegen Verarbeitung auf Grundlage von Art. 6 Abs. 1 lit. f DSGVO (Art. 21 DSGVO),</li>
+        <li>Widerruf erteilter Einwilligungen mit Wirkung für die Zukunft (Art. 7 Abs. 3 DSGVO),</li>
+        <li>Beschwerde bei einer Datenschutz-Aufsichtsbehörde (Art. 77 DSGVO), z. B. der für den Betreiber zuständigen Behörde.</li>
+      </ul>
+      <p>Zur Identitätsprüfung bei Betroffenenanfragen können wir den Zugriff über dein Konto/Passkey erbitten, um eine Offenlegung an Unbefugte zu verhindern.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>12. Datensicherheit</h2>
+      <p>Wir setzen technische und organisatorische Maßnahmen nach Art. 32 DSGVO ein: Ende-zu-Ende-Verschlüsselung, Argon2id/Passkey-Authentifizierung, kurzlebige Sitzungen mit Widerrufsmöglichkeit, rollenbasierte Admin-Zugriffe mit Protokollierung, strikte Content-Security-Policy, keine externen Skript-CDNs, verschlüsselte Medienablage ohne öffentlichen Zugriff, begrenzte Aufbewahrungsfristen und regelmäßige Sicherungen mit geregelter Löschung. Private Schlüssel liegen niemals im Klartext auf dem Server.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>13. Änderungen dieser Erklärung</h2>
+      <p>Wir aktualisieren diese Datenschutzerklärung, wenn sich Funktionen, Dienstleister oder Rechtslage ändern. Die jeweils aktuelle Fassung ist auf dieser Seite abrufbar; wesentliche Änderungen zeigen wir in der App an.</p>
+    </div>
+
+    <div class="legal-section legal-note">
+      <strong>Hinweis für den Betreiber (nicht veröffentlichen):</strong> Vor Live-Schaltung sind die im Impressum stehenden Angaben (Firma/Name, Anschrift, Vertretung, E-Mail, ggf. Datenschutzbeauftragter) in Abschnitt 1 zu übernehmen, die tatsächlich abgeschlossenen AVV (Cloudflare, Google/Firebase) und die Drittlandgarantien (SCC/DPF) zu dokumentieren sowie Log-/Backup-Aufbewahrungsfristen mit der tatsächlichen Konfiguration abzugleichen. Dieser Entwurf ersetzt keine Rechtsberatung.
     </div>
   </div>
 </body>

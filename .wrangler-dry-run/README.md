@@ -1,0 +1,1 @@
+This folder contains the built output assets for the worker "aegis" generated at 2026-12-24T18:37:31.011Z.

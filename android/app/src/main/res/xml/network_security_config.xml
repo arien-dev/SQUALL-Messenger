@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">squall.arien-dev.de</domain>
+        <pin-set expiration="2027-12-31">
+            <!-- SPKI-SHA-256 des ausgelieferten Leaf-/Intermediate-Zertifikats; bei Rotation aktualisieren -->
+            <pin digest="SHA-256">Xh6aP6OBLA/DLmIN6dXiS4O+ALWvMKJ0hpspIeuC6is=</pin>
+            <!-- Backup-Pin: ausstellende Zwischen-CA -->
+            <pin digest="SHA-256">kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=</pin>
+        </pin-set>
+    </domain-config>
+</network-security-config>

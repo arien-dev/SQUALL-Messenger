@@ -18,9 +18,9 @@
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="manifest" href="/site.webmanifest">
   <link rel="stylesheet" href="style.css">
-  <!-- QR Code Generation & Scanner Libraries -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-  <script src="https://unpkg.com/html5-qrcode"></script>
+  <!-- QR Code Generation & Scanner Libraries (self-hosted, version-pinned, SRI) -->
+  <script src="/vendor/qrcode.min.js" integrity="sha384-3zSEDfvllQohrq0PHL1fOXJuC/jSOO34H46t6UQfobFOmxE5BpjjaIJY5F2/bMnU" crossorigin="anonymous"></script>
+  <script src="/vendor/html5-qrcode.min.js" integrity="sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+" crossorigin="anonymous"></script>
 </head>
 <body>
   <!-- UI ICON SPRITE -->
@@ -123,7 +123,7 @@
             <button id="switch-account-btn" type="button" class="text-btn">Konto wechseln</button>
           </div>
 
-          <form id="login-form" onsubmit="return false;">
+          <form id="login-form">
             <div class="form-group" id="login-identifier-group">
               <label for="login-user-identifier">Nutzername oder 8-stellige ID</label>
               <div class="input-wrapper">
@@ -144,7 +144,6 @@
             </label>
 
             <button id="submit-login-btn" type="button" class="btn primary-btn full-width-btn">Anmelden</button>
-            <button id="passkey-login-btn" type="button" class="btn secondary-btn full-width-btn passkey-btn"><svg class="ui-icon"><use href="#i-key"></use></svg> Mit Passkey anmelden</button>
             <div id="login-status" class="status-msg"></div>
           </form>
         </div>
@@ -163,7 +162,7 @@
             </div>
           </div>
 
-          <form id="register-credentials-step" onsubmit="return false;">
+          <form id="register-credentials-step">
             <div class="form-group">
               <label for="reg-username">Nutzername</label>
               <div class="input-wrapper">
@@ -436,23 +435,6 @@
       <p class="support-mail-hint">Vertraulich? Du kannst uns auch eine E-Mail an <a href="mailto:support@arien-dev.de">support@arien-dev.de</a> schreiben.</p>
       <button id="submit-support-ticket-btn" type="button" class="btn primary-btn full-width-btn">Ticket erstellen</button>
       <div id="support-ticket-status" class="status-msg"></div>
-    </div>
-  </div>
-
-  <!-- MODAL: PASSKEY PASSWORD FALLBACK -->
-  <div id="passkey-password-modal" class="modal-overlay hidden">
-    <div class="glass-card modal-card">
-      <div class="modal-header">
-        <h3>Passkey bestätigt</h3>
-        <button id="close-passkey-password-modal-btn" class="icon-btn" aria-label="Schließen">&times;</button>
-      </div>
-      <p class="modal-subtext" style="text-align:left; margin-bottom:14px;">Auf diesem Gerät ist dein Schlüssel noch nicht gespeichert. Gib einmalig dein Passwort ein, um ihn zu entsperren.</p>
-      <div class="form-group" style="width:100%;">
-        <label for="passkey-password-input">Passwort</label>
-        <input type="password" id="passkey-password-input" placeholder="Dein Passwort..." autocomplete="current-password">
-      </div>
-      <button id="passkey-password-submit-btn" type="button" class="btn primary-btn full-width-btn">Entsperren</button>
-      <div id="passkey-password-status" class="status-msg"></div>
     </div>
   </div>
 
@@ -816,8 +798,9 @@
           </div>
 
           <div class="form-group" style="margin-top: 10px;">
-            <label for="settings-avatar-url-input">Profilbild-URL (Optional)</label>
-            <input type="text" id="settings-avatar-url-input" placeholder="https://..." autocomplete="off">
+            <label for="settings-avatar-file-input">Profilbild (verschlüsselt, Optional)</label>
+            <input type="file" id="settings-avatar-file-input" accept="image/*" autocomplete="off">
+            <small class="settings-desc">Bilder werden lokal verschlüsselt und ausschließlich über SQUALL ausgeliefert.</small>
           </div>
 
           <div class="form-group" style="margin-top: 10px;">
@@ -922,20 +905,6 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             <span>Schlüssel-Backup herunterladen</span>
           </button>
-        </div>
-
-        <!-- CARD: PASSKEYS -->
-        <div class="settings-card-segment">
-          <div class="settings-segment-header">
-            <svg class="ui-icon"><use href="#i-key"></use></svg>
-            <h4>Passkeys</h4>
-          </div>
-          <p class="settings-desc">Lege einen Passkey auf diesem Gerät an. Danach kannst du dich ohne Passwort mit Fingerabdruck, Gesichtserkennung oder Geräte-PIN anmelden.</p>
-          <button id="passkey-create-btn" class="btn primary-btn full-width-btn" style="margin-top: 10px;">
-            <span>Passkey auf diesem Gerät anlegen</span>
-          </button>
-          <ul id="passkey-list" class="passkey-list"></ul>
-          <div id="passkey-status" class="status-msg"></div>
         </div>
 
         <!-- CARD 3: BENACHRICHTIGUNGEN -->
@@ -1452,7 +1421,7 @@
         <h2>Session Gesperrt</h2>
       </div>
       <p class="modal-subtext" style="margin-bottom: 18px;">SQUALL wurde wegen Inaktivität automatisch gesperrt. Bitte Passwort eingeben um fortzufahren.</p>
-      <form id="auto-lock-form" onsubmit="return false;">
+      <form id="auto-lock-form">
         <div class="form-group">
           <input type="password" id="auto-lock-password-input" placeholder="Dein Passwort..." required style="text-align: center;">
         </div>
@@ -1509,7 +1478,7 @@
     </div>
   </div>
 
-  <script src="/vendor/simplewebauthn-browser.js"></script>
+  <script src="/vendor/argon2.umd.min.js" integrity="sha384-tP0Wy54CKmng7i9EoTlPySD0hBx6Octj0VS6MfwlnUu111MPa+JLm0CCbep6XJ1W" crossorigin="anonymous"></script>
   <script src="app.js"></script>
 </body>
 </html>

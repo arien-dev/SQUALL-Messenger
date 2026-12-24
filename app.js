@@ -69,7 +69,6 @@ const pushNotifiedMessageIds = new Map();
 // Public System Settings & Invite State
 let publicRequireInviteCode = false;
 let verifiedInviteCode = null;
-let pendingPasskeyLogin = null;
 let simpleWebAuthnBrowserPromise = null;
 let tabLockTimer = null;
 
@@ -143,12 +142,32 @@ let voiceMaskSourceNode = null;
 let voiceMaskDestinationNode = null;
 let maskedAudioTrack = null;
 
-const rtcConfig = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' }
-  ]
-};
+let rtcConfig = { iceServers: [], iceTransportPolicy: 'all', bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require', iceCandidatePoolSize: 0 };
+let rtcConfigLoadedAt = 0;
+
+async function refreshRtcConfig(force = false) {
+  if (!force && Date.now() - rtcConfigLoadedAt < 5 * 60 * 1000) return rtcConfig;
+  try {
+    const res = await fetch('/api/turn-credentials', {
+      headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {}
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const iceServers = Array.isArray(data.iceServers) ? data.iceServers : [];
+      rtcConfig = {
+        iceServers,
+        iceTransportPolicy: data.relayRecommended ? 'relay' : 'all',
+        bundlePolicy: 'max-bundle',
+        rtcpMuxPolicy: 'require',
+        iceCandidatePoolSize: 0
+      };
+      rtcConfigLoadedAt = Date.now();
+    }
+  } catch (e) {
+    // Keine externen Fallback-STUN-Server: ohne eigene Infrastruktur nur direkte Verbindungen.
+  }
+  return rtcConfig;
+}
 
 const CALL_RING_TIMEOUT_MS = 45000;
 
@@ -162,11 +181,19 @@ function formatFileSize(bytes) {
 
 async function encryptFile(file, sharedKey, onProgress) {
   const arrayBuffer = await file.arrayBuffer();
+  // Datei-Padding: 4-Byte-Magic + Länge, auf 4-KiB-Buckets aufgefüllt.
+  const rawBytes = new Uint8Array(arrayBuffer);
+  let target = 4096;
+  while (target < rawBytes.length + 8) target += 4096;
+  const padded = new Uint8Array(target);
+  padded.set([0x53, 0x51, 0x46, 0x31], 0); // SQF1
+  new DataView(padded.buffer).setUint32(4, rawBytes.length, false);
+  padded.set(rawBytes, 8);
   const iv = window.crypto.getRandomValues(new Uint8Array(12));
   const ciphertextBuffer = await window.crypto.subtle.encrypt(
     { name: "AES-GCM", iv: iv },
     sharedKey,
-    arrayBuffer
+    padded
   );
 
   const combinedBuffer = new Uint8Array(iv.byteLength + ciphertextBuffer.byteLength);
@@ -224,8 +251,12 @@ async function fetchAndDecryptFileBlob(fileUrl, sharedKey, mimeType) {
     sharedKey,
     ciphertext
   );
-
-  const blob = new Blob([decryptedBuffer], { type: mimeType || 'application/octet-stream' });
+  let plain = new Uint8Array(decryptedBuffer);
+  if (plain.length >= 8 && plain[0] === 0x53 && plain[1] === 0x51 && plain[2] === 0x46 && plain[3] === 0x31) {
+    const len = new DataView(plain.buffer, plain.byteOffset, plain.byteLength).getUint32(4, false);
+    if (len <= plain.length - 8) plain = plain.slice(8, 8 + len);
+  }
+  const blob = new Blob([plain], { type: mimeType || 'application/octet-stream' });
   return URL.createObjectURL(blob);
 }
 
@@ -752,6 +783,7 @@ async function startE2eeCall(type) {
     return;
   }
 
+  await refreshRtcConfig(true);
   currentCallType = type === 'video' ? 'video' : 'audio';
   activeCallPeerNumber = activeContact.number;
   activeCallId = generateCallId();
@@ -807,6 +839,7 @@ async function startE2eeCall(type) {
 
 async function startMeshGroupCall(type) {
   if (!activeGroup) return;
+  await refreshRtcConfig(true);
   if (callPhase !== 'idle' || isCallModalOpen()) {
     showToast("Es läuft bereits ein Anruf.", true);
     return;
@@ -1745,13 +1778,32 @@ function applyChatDisplayPrefs() {
 function isSafeAvatarUrl(url) {
   const v = String(url || '').trim();
   if (!v) return false;
-  return /^https?:\/\//i.test(v) || /^data:image\//i.test(v);
+  // Nur eigener Proxy oder data:image – keine externen URLs (kein IP-/Tracking-Leak).
+  return /^\/api\/avatars\/[A-Za-z0-9-]+$/i.test(v) || /^data:image\//i.test(v);
 }
 
 function renderAvatarInto(el, name, avatarUrl, fallbackHtml = '') {
   if (!el) return;
   if (avatarUrl && isSafeAvatarUrl(avatarUrl)) {
-    el.innerHTML = `<img src="${escapeHtml(avatarUrl)}" alt="" referrerpolicy="no-referrer" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">`;
+    if (avatarUrl.startsWith('/api/avatars/')) {
+      const initials = String(name || '?').trim().slice(0, 2).toUpperCase() || '?';
+      el.textContent = initials;
+      fetch(avatarUrl, { headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {} })
+        .then(r => r.ok ? r.blob() : null)
+        .then(blob => {
+          if (!blob || !el.isConnected) return;
+          const objectUrl = URL.createObjectURL(blob);
+          const img = document.createElement('img');
+          img.src = objectUrl;
+          img.alt = '';
+          img.style.cssText = 'width:100%;height:100%;border-radius:50%;object-fit:cover;';
+          el.innerHTML = '';
+          el.appendChild(img);
+        })
+        .catch(() => {});
+    } else {
+      el.innerHTML = `<img src="${escapeHtml(avatarUrl)}" alt="" referrerpolicy="no-referrer" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">`;
+    }
   } else if (fallbackHtml) {
     el.innerHTML = fallbackHtml;
   } else {
@@ -1799,10 +1851,15 @@ async function sha256Hex(text) {
 async function computeSecurityNumber(contact) {
   const myKey = localPubKeyB64 || '';
   const peerKey = (contact && contact.pubKeyB64) || '';
-  const canonical = [myKey, peerKey].sort().join('|');
-  const hex = await sha256Hex(canonical);
-  const bytes = new Uint8Array(32);
-  for (let i = 0; i < 32; i++) bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  const canonical = 'SQUALL-SN-v2|' + [myKey, peerKey].sort().join('|');
+  let bytes = new Uint8Array(await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical)));
+  // Iteratives Hash-Verfahren (Signal-Stil) für 60-stellige Sicherheitsnummer.
+  for (let i = 0; i < 5199; i++) {
+    const round = new Uint8Array(bytes.length + 4);
+    round.set(bytes, 0);
+    new DataView(round.buffer).setUint32(bytes.length, i, false);
+    bytes = new Uint8Array(await window.crypto.subtle.digest('SHA-256', round));
+  }
   const groups = [];
   for (let i = 0; i < 12; i++) {
     const value = ((bytes[i * 2] << 8) | bytes[i * 2 + 1]) % 100000;
@@ -1816,7 +1873,43 @@ async function getKeyFingerprint(pubKeyB64) {
   return (hex.slice(0, 16).match(/.{1,4}/g) || []).join(' ');
 }
 
-// --- WEBCRYPTO API: ECDH (P-256), PBKDF2 & AES-GCM-256 ---
+// --- WEBCRYPTO API: ECDH (P-256), Argon2id/PBKDF2 & AES-GCM-256 ---
+
+const sharedKeyPeerMap = new WeakMap();
+const VAULT_ARGON2 = { m: 32768, t: 3, p: 1, hashLength: 32 };
+const VAULT_PBKDF2_ITERATIONS = 600000;
+
+function rememberSharedKeyPeer(sharedKey, peerPubKeyB64) {
+  if (sharedKey && peerPubKeyB64) {
+    try { sharedKeyPeerMap.set(sharedKey, peerPubKeyB64); } catch (e) {}
+  }
+}
+
+function bytesToBase64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+function bytesToBase64Url(bytes) {
+  return bytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function base64UrlToBytes(str) {
+  const b64 = str.replace(/-/g, '+').replace(/_/g, '/');
+  const pad = '='.repeat((4 - (b64.length % 4)) % 4);
+  const raw = atob(b64 + pad);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+async function hkdfBytes(ikm, salt, info, length = 32) {
+  const key = await window.crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
+  return new Uint8Array(await window.crypto.subtle.deriveBits(
+    { name: 'HKDF', hash: 'SHA-256', salt, info: new TextEncoder().encode(info) },
+    key,
+    length * 8
+  ));
+}
 
 async function generateEcdhKeyPair() {
   return await window.crypto.subtle.generateKey(
@@ -1850,17 +1943,19 @@ async function importPublicKey(jwkB64) {
   }
 }
 
-async function deriveSharedAesKey(privateKey, peerPublicKey) {
-  return await window.crypto.subtle.deriveKey(
+async function deriveSharedAesKey(privateKey, peerPublicKey, peerPubKeyB64 = null) {
+  const key = await window.crypto.subtle.deriveKey(
     { name: "ECDH", public: peerPublicKey },
     privateKey,
     { name: "AES-GCM", length: 256 },
     false,
     ["encrypt", "decrypt"]
   );
+  rememberSharedKeyPeer(key, peerPubKeyB64);
+  return key;
 }
 
-async function derivePasswordKey(password, salt) {
+async function derivePasswordKeyLegacy(password, salt) {
   const enc = new TextEncoder();
   const keyMaterial = await window.crypto.subtle.importKey(
     "raw",
@@ -1870,12 +1965,32 @@ async function derivePasswordKey(password, salt) {
     ["deriveKey"]
   );
   return await window.crypto.subtle.deriveKey(
-    {
-      name: "PBKDF2",
-      salt: salt,
-      iterations: 100000,
-      hash: "SHA-256"
-    },
+    { name: "PBKDF2", salt: salt, iterations: 100000, hash: "SHA-256" },
+    keyMaterial,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"]
+  );
+}
+
+async function derivePasswordKey(password, salt, params = null) {
+  if (window.hashwasm && typeof window.hashwasm.argon2id === 'function') {
+    const p = params || VAULT_ARGON2;
+    const out = await window.hashwasm.argon2id({
+      password,
+      salt,
+      parallelism: p.p || 1,
+      iterations: p.t || 3,
+      memorySize: p.m || 32768,
+      hashLength: p.hashLength || 32,
+      outputType: 'binary'
+    });
+    return await window.crypto.subtle.importKey('raw', out, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+  }
+  const enc = new TextEncoder();
+  const keyMaterial = await window.crypto.subtle.importKey("raw", enc.encode(password), { name: "PBKDF2" }, false, ["deriveKey"]);
+  return await window.crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt: salt, iterations: VAULT_PBKDF2_ITERATIONS, hash: "SHA-256" },
     keyMaterial,
     { name: "AES-GCM", length: 256 },
     false,
@@ -1888,20 +2003,28 @@ async function encryptPrivateKey(privateKey, password) {
   const jwkString = JSON.stringify(jwk);
   const salt = window.crypto.getRandomValues(new Uint8Array(16));
   const iv = window.crypto.getRandomValues(new Uint8Array(12));
-  const aesKey = await derivePasswordKey(password, salt);
-
+  const useArgon = !!(window.hashwasm && typeof window.hashwasm.argon2id === 'function');
+  const params = useArgon ? VAULT_ARGON2 : null;
+  const aesKey = await derivePasswordKey(password, salt, params);
   const enc = new TextEncoder();
   const encryptedBuffer = await window.crypto.subtle.encrypt(
     { name: "AES-GCM", iv: iv },
     aesKey,
     enc.encode(jwkString)
   );
-
-  return JSON.stringify({
-    encryptedJwkB64: btoa(String.fromCharCode(...new Uint8Array(encryptedBuffer))),
-    saltB64: btoa(String.fromCharCode(...salt)),
-    ivB64: btoa(String.fromCharCode(...iv))
-  });
+  const out = {
+    encryptedJwkB64: bytesToBase64(new Uint8Array(encryptedBuffer)),
+    saltB64: bytesToBase64(salt),
+    ivB64: bytesToBase64(iv)
+  };
+  if (useArgon) {
+    out.kdf = 'argon2id';
+    out.m = params.m; out.t = params.t; out.p = params.p;
+  } else {
+    out.kdf = 'pbkdf2-600k';
+    out.iterations = VAULT_PBKDF2_ITERATIONS;
+  }
+  return JSON.stringify(out);
 }
 
 async function decryptPrivateKey(encryptedDataStr, password) {
@@ -1913,17 +2036,32 @@ async function decryptPrivateKey(encryptedDataStr, password) {
   for (let i = 0; i < binaryEncrypted.length; i++) {
     encryptedBytes[i] = binaryEncrypted.charCodeAt(i);
   }
-
-  const aesKey = await derivePasswordKey(password, salt);
+  let aesKey;
+  if (encryptedData.kdf === 'argon2id') {
+    if (!(window.hashwasm && typeof window.hashwasm.argon2id === 'function')) {
+      throw new Error('Argon2id wird von diesem Browser nicht unterstützt.');
+    }
+    aesKey = await derivePasswordKey(password, salt, { m: encryptedData.m || 32768, t: encryptedData.t || 3, p: encryptedData.p || 1, hashLength: 32 });
+  } else if (encryptedData.kdf === 'pbkdf2-600k') {
+    const enc = new TextEncoder();
+    const keyMaterial = await window.crypto.subtle.importKey("raw", enc.encode(password), { name: "PBKDF2" }, false, ["deriveKey"]);
+    aesKey = await window.crypto.subtle.deriveKey(
+      { name: "PBKDF2", salt, iterations: encryptedData.iterations || VAULT_PBKDF2_ITERATIONS, hash: "SHA-256" },
+      keyMaterial,
+      { name: "AES-GCM", length: 256 },
+      false, ["encrypt", "decrypt"]
+    );
+  } else {
+    // Legacy-Vault (PBKDF2 100k) – wird nach erfolgreichem Login auf Argon2id migriert.
+    aesKey = await derivePasswordKeyLegacy(password, salt);
+  }
   const decryptedBuffer = await window.crypto.subtle.decrypt(
     { name: "AES-GCM", iv: iv },
     aesKey,
     encryptedBytes.buffer
   );
-
   const jwkString = new TextDecoder().decode(decryptedBuffer);
   const jwk = JSON.parse(jwkString);
-
   return await window.crypto.subtle.importKey(
     "jwk",
     jwk,
@@ -2114,29 +2252,22 @@ function setupDeadMansSwitchActivityListeners() {
 // --- HIGH-END SECURITY: DYNAMIC MESSAGE PADDING & DUMMY TRAFFIC ---
 
 function isMessagePaddingEnabled() {
-  return localStorage.getItem('aegis_padding_enabled') === 'true';
+  // Padding ist aus Sicherheitsgründen immer aktiv; Einstellung bleibt nur als UI-Hinweis erhalten.
+  return true;
 }
 
 function padMessagePayload(text) {
-  if (!isMessagePaddingEnabled()) return text;
-
   const enc = new TextEncoder();
   const initialBytes = enc.encode(text).length;
-  let targetSize = 2048;
-  while (targetSize <= initialBytes + 100) {
-    targetSize += 1024;
-  }
-
+  let targetSize = 512;
+  while (targetSize <= initialBytes + 64) targetSize += 512;
   const baseObj = { type: 'padded_msg', payload: text, pad: '' };
   const baseLength = enc.encode(JSON.stringify(baseObj)).length;
   const padNeeded = Math.max(0, targetSize - baseLength);
-
   const padChars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  const rnd = window.crypto.getRandomValues(new Uint8Array(padNeeded));
   let padStr = '';
-  for (let i = 0; i < padNeeded; i++) {
-    padStr += padChars.charAt(Math.floor(Math.random() * padChars.length));
-  }
-
+  for (let i = 0; i < padNeeded; i++) padStr += padChars.charAt(rnd[i] % padChars.length);
   baseObj.pad = padStr;
   return JSON.stringify(baseObj);
 }
@@ -2158,16 +2289,51 @@ function unpadMessagePayload(decryptedStr) {
 async function encryptPayload(text, sharedKey) {
   const paddedText = padMessagePayload(text);
   const enc = new TextEncoder();
+  const peerPubB64 = sharedKeyPeerMap.get(sharedKey);
+  // Protokoll v2: pro Nachricht ephemeres ECDH + HKDF + AAD (Getrennte Message-Keys, kein statischer AES-Key).
+  if (peerPubB64 && localKeyPair && localPubKeyB64 && localKeyPair.privateKey) {
+    try {
+      const peerPub = await importPublicKey(peerPubB64);
+      const eph = await window.crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+      const ephPubRaw = new Uint8Array(await window.crypto.subtle.exportKey('raw', eph.publicKey));
+      const ephBits = new Uint8Array(await window.crypto.subtle.deriveBits({ name: 'ECDH', public: peerPub }, eph.privateKey, 256));
+      const authBits = new Uint8Array(await window.crypto.subtle.deriveBits({ name: 'ECDH', public: peerPub }, localKeyPair.privateKey, 256));
+      const iv = window.crypto.getRandomValues(new Uint8Array(12));
+      const ivB64 = bytesToBase64(iv);
+      const senderKeyId = (await sha256Hex(localPubKeyB64)).slice(0, 16);
+      const ikm = new Uint8Array(ephBits.length + authBits.length);
+      ikm.set(ephBits, 0);
+      ikm.set(authBits, ephBits.length);
+      const msgKey = await hkdfBytes(ikm, iv, 'squall-v2|' + senderKeyId + '|v2', 32);
+      const aesKey = await window.crypto.subtle.importKey('raw', msgKey, { name: 'AES-GCM' }, false, ['encrypt']);
+      const aad = enc.encode('squall-v2|' + senderKeyId + '|' + ivB64);
+      const ciphertextBuffer = await window.crypto.subtle.encrypt(
+        { name: 'AES-GCM', iv, additionalData: aad },
+        aesKey,
+        enc.encode(paddedText)
+      );
+      return JSON.stringify({
+        v: 2,
+        ivB64,
+        ciphertextB64: bytesToBase64(new Uint8Array(ciphertextBuffer)),
+        ephemeral_key: bytesToBase64Url(ephPubRaw),
+        sender_key_id: senderKeyId,
+        epoch: 0
+      });
+    } catch (e) {
+      console.warn('v2 encryption fallback:', e);
+    }
+  }
+  // v1-Fallback (ältere Kontakte/Support-Schlüssel ohne Peer-Metadaten)
   const iv = window.crypto.getRandomValues(new Uint8Array(12));
   const ciphertextBuffer = await window.crypto.subtle.encrypt(
     { name: "AES-GCM", iv: iv },
     sharedKey,
     enc.encode(paddedText)
   );
-
   return JSON.stringify({
-    ivB64: btoa(String.fromCharCode(...iv)),
-    ciphertextB64: btoa(String.fromCharCode(...new Uint8Array(ciphertextBuffer)))
+    ivB64: bytesToBase64(iv),
+    ciphertextB64: bytesToBase64(new Uint8Array(ciphertextBuffer))
   });
 }
 
@@ -2192,14 +2358,41 @@ async function decryptPayload(payloadJsonOrObj, sharedKey) {
   }
 
   let decryptedBuffer;
-  try {
-    decryptedBuffer = await window.crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: iv },
-      sharedKey,
-      ciphertextBytes.buffer
-    );
-  } catch (e) {
-    throw new Error('Entschlüsselung fehlgeschlagen (falscher Schlüssel oder beschädigte Nachricht).');
+  if (data.v === 2 && data.ephemeral_key && data.sender_key_id) {
+    const peerPubB64 = sharedKeyPeerMap.get(sharedKey);
+    if (!peerPubB64 || !localKeyPair || !localKeyPair.privateKey) {
+      throw new Error('v2-Nachricht kann ohne Peer-Schlüssel nicht entschlüsselt werden.');
+    }
+    const peerPub = await importPublicKey(peerPubB64);
+    const ephPubBytes = base64UrlToBytes(data.ephemeral_key);
+    const ephPub = await window.crypto.subtle.importKey('raw', ephPubBytes, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+    const ephBits = new Uint8Array(await window.crypto.subtle.deriveBits({ name: 'ECDH', public: ephPub }, localKeyPair.privateKey, 256));
+    const authBits = new Uint8Array(await window.crypto.subtle.deriveBits({ name: 'ECDH', public: peerPub }, localKeyPair.privateKey, 256));
+    const ikm = new Uint8Array(ephBits.length + authBits.length);
+    ikm.set(ephBits, 0);
+    ikm.set(authBits, ephBits.length);
+    const msgKey = await hkdfBytes(ikm, iv, 'squall-v2|' + data.sender_key_id + '|v2', 32);
+    const aesKey = await window.crypto.subtle.importKey('raw', msgKey, { name: 'AES-GCM' }, false, ['decrypt']);
+    const aad = new TextEncoder().encode('squall-v2|' + data.sender_key_id + '|' + data.ivB64);
+    try {
+      decryptedBuffer = await window.crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv, additionalData: aad },
+        aesKey,
+        ciphertextBytes.buffer
+      );
+    } catch (e) {
+      throw new Error('Entschlüsselung fehlgeschlagen (falscher Schlüssel oder manipulierte Nachricht).');
+    }
+  } else {
+    try {
+      decryptedBuffer = await window.crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: iv },
+        sharedKey,
+        ciphertextBytes.buffer
+      );
+    } catch (e) {
+      throw new Error('Entschlüsselung fehlgeschlagen (falscher Schlüssel oder beschädigte Nachricht).');
+    }
   }
 
   const rawText = new TextDecoder().decode(decryptedBuffer);
@@ -3578,6 +3771,7 @@ function clearSessionData() {
       nativePluginCall('PushNotifications', 'unregister', {}).catch(() => {});
     }
   }
+  try { localStorage.removeItem(PASSKEY_KEY_PREFIX + (currentUser ? currentUser.id : '')); } catch (e) {}
   sessionStorage.clear();
   currentUser = null;
   userProfile = null;
@@ -3688,11 +3882,11 @@ function openSettingsModal() {
   if (unameEl) unameEl.textContent = currentUser.username || '--';
   if (userProfile) {
     const dnInput = document.getElementById('settings-display-name-input');
-    const avInput = document.getElementById('settings-avatar-url-input');
+    const avInput = document.getElementById('settings-avatar-file-input');
     const shareToggle = document.getElementById('settings-share-profile-toggle');
     const bioInput = document.getElementById('settings-bio-input');
     if (dnInput) dnInput.value = userProfile.display_name || '';
-    if (avInput) avInput.value = userProfile.avatar_url || '';
+    if (avInput) avInput.value = '';
     if (bioInput) bioInput.value = userProfile.bio || '';
     if (shareToggle) shareToggle.checked = userProfile.share_profile !== false;
   }
@@ -3707,7 +3901,7 @@ function openSettingsModal() {
   applyChatDisplayPrefs();
   checkIosPwaNotice();
   checkPushSubscriptionState();
-  loadPasskeys();
+  cleanupLegacyPasskeyStorage();
   loadChatOverview();
   const stSel = document.getElementById('stealth-mode-select');
   if (stSel) stSel.value = currentStealthMode;
@@ -3753,6 +3947,11 @@ function setupEventListeners() {
     };
   }
 
+  ['login-form', 'register-credentials-step', 'auto-lock-form'].forEach((formId) => {
+    const form = document.getElementById(formId);
+    if (form) form.addEventListener('submit', (e) => e.preventDefault());
+  });
+
   const showRegBtn = document.getElementById('show-register-modal-btn');
   const showLoginBtn = document.getElementById('show-login-modal-btn');
 
@@ -3768,18 +3967,6 @@ function setupEventListeners() {
 
   const switchAccountBtn = document.getElementById('switch-account-btn');
   if (switchAccountBtn) switchAccountBtn.addEventListener('click', handleSwitchAccount);
-  const passkeyLoginBtn = document.getElementById('passkey-login-btn');
-  if (passkeyLoginBtn) passkeyLoginBtn.addEventListener('click', handlePasskeyLogin);
-  const passkeyCreateBtn = document.getElementById('passkey-create-btn');
-  if (passkeyCreateBtn) passkeyCreateBtn.addEventListener('click', handleCreatePasskey);
-  const passkeyPasswordSubmitBtn = document.getElementById('passkey-password-submit-btn');
-  if (passkeyPasswordSubmitBtn) passkeyPasswordSubmitBtn.addEventListener('click', handlePasskeyPasswordSubmit);
-  const closePasskeyPasswordBtn = document.getElementById('close-passkey-password-modal-btn');
-  if (closePasskeyPasswordBtn) closePasskeyPasswordBtn.addEventListener('click', () => {
-    document.getElementById('passkey-password-modal').classList.add('hidden');
-    pendingPasskeyLogin = null;
-  });
-
   const waNewChatBtn = document.getElementById('wa-new-chat-btn');
   if (waNewChatBtn) waNewChatBtn.addEventListener('click', () => document.getElementById('quick-action-modal').classList.remove('hidden'));
   const waMenuBtn = document.getElementById('wa-menu-btn');
@@ -4580,7 +4767,7 @@ async function ensureActivePeerSharedKey() {
   if (!activeContact.sharedKey) {
     if (activeContact.pubKeyB64) {
       const peerKey = await importPublicKey(activeContact.pubKeyB64);
-      activeContact.sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerKey);
+      activeContact.sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerKey, activeContact.pubKeyB64);
     } else {
       throw new Error('Kein Schlüssel für diesen Kontakt vorhanden. Bitte Kontakt erneut hinzufügen.');
     }
@@ -4955,7 +5142,7 @@ async function refreshActiveContactProfile(contact) {
       contact.pubKeyB64 = data.public_key;
       try {
         const peerKey = await importPublicKey(data.public_key);
-        contact.sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerKey);
+        contact.sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerKey, contact.pubKeyB64);
       } catch (e) {}
     }
     if (activeContact === contact) {
@@ -5450,6 +5637,7 @@ function showAuthTab(tab) {
 }
 
 function initAuthUI() {
+  cleanupLegacyPasskeyStorage();
   const saved = getSavedLogin();
   const identifierGroup = document.getElementById('login-identifier-group');
   const identifierInput = document.getElementById('login-user-identifier');
@@ -5692,6 +5880,19 @@ async function handleLogin() {
     } else {
       privateKey = await decryptPrivateKey(data.profile.encrypted_private_key, password);
       publicKey = await importPublicKey(data.profile.public_key);
+      // Vault transparent auf Argon2id migrieren (alte PBKDF2-Vaults bleiben bis dahin lesbar).
+      try {
+        const vaultObj = JSON.parse(data.profile.encrypted_private_key);
+        if (vaultObj.kdf !== 'argon2id') {
+          const reencrypted = await encryptPrivateKey(privateKey, password);
+          const patchRes = await fetch('/api/profiles/update', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${data.access_token}` },
+            body: JSON.stringify({ encrypted_private_key: reencrypted })
+          });
+          if (patchRes.ok) data.profile.encrypted_private_key = reencrypted;
+        }
+      } catch (e) {}
     }
 
     currentUser = data.user;
@@ -5916,13 +6117,28 @@ async function handleCreateSupportTicket() {
   if (statusEl) statusEl.textContent = 'Ticket wird erstellt...';
 
   try {
+    let ticketPayload = { subject, category, message };
+    try {
+      const keyRes = await fetch('/api/profiles/resolve?number=11111111', {
+        headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {}
+      });
+      if (keyRes.ok && localKeyPair) {
+        const suppData = await keyRes.json();
+        if (suppData && suppData.public_key) {
+          const suppPub = await importPublicKey(suppData.public_key);
+          const suppKey = await deriveSharedAesKey(localKeyPair.privateKey, suppPub, suppData.public_key);
+          const encPayload = await encryptPayload(JSON.stringify({ subject, category, message }), suppKey);
+          ticketPayload = { encrypted_payload: encPayload, category, subject };
+        }
+      }
+    } catch (e) {}
     const res = await fetch('/api/support/tickets', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...(accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {})
       },
-      body: JSON.stringify({ subject, category, message })
+      body: JSON.stringify(ticketPayload)
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Ticket konnte nicht erstellt werden.');
@@ -5950,266 +6166,14 @@ async function handleCreateSupportTicket() {
   }
 }
 
-// --- PASSKEYS (SimpleWebAuthn) ---
-
-function isPasskeySupported() {
-  return !!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.create);
-}
-
-async function loadSimpleWebAuthnBrowser() {
-  if (window.SimpleWebAuthnBrowser) return window.SimpleWebAuthnBrowser;
-  if (!simpleWebAuthnBrowserPromise) {
-    simpleWebAuthnBrowserPromise = import('/vendor/simplewebauthn-browser.js').then(() => window.SimpleWebAuthnBrowser);
-  }
-  return simpleWebAuthnBrowserPromise;
-}
-
-async function savePasskeyLocalKey(userId) {
-  if (!currentUser || !localKeyPair || !userId) return;
+// --- PASSKEYS DEAKTIVIERT (P0) ---
+function cleanupLegacyPasskeyStorage() {
   try {
-    const jwkPriv = await window.crypto.subtle.exportKey('jwk', localKeyPair.privateKey);
-    localStorage.setItem(PASSKEY_KEY_PREFIX + userId, JSON.stringify({
-      pubKeyB64: localPubKeyB64,
-      privKeyJwkB64: btoa(JSON.stringify(jwkPriv))
-    }));
-  } catch (e) {
-    console.warn('Passkey local key could not be stored:', e);
-  }
-}
-
-function loadPasskeyLocalKey(userId) {
-  try {
-    const raw = localStorage.getItem(PASSKEY_KEY_PREFIX + userId);
-    return raw ? JSON.parse(raw) : null;
-  } catch (e) {
-    return null;
-  }
-}
-
-async function importPrivateKeyJwkB64(privKeyJwkB64) {
-  const jwk = JSON.parse(atob(privKeyJwkB64));
-  return window.crypto.subtle.importKey(
-    'jwk',
-    jwk,
-    { name: 'ECDH', namedCurve: 'P-256' },
-    true,
-    ['deriveKey', 'deriveBits']
-  );
-}
-
-async function completePasskeyLogin(data, keyData) {
-  const privateKey = await importPrivateKeyJwkB64(keyData.privKeyJwkB64);
-  const publicKey = await importPublicKey(data.profile.public_key || keyData.pubKeyB64);
-
-  currentUser = data.user;
-  userProfile = data.profile;
-  accessToken = data.access_token;
-  localKeyPair = { publicKey, privateKey };
-  localPubKeyB64 = data.profile.public_key || keyData.pubKeyB64;
-
-  await saveSessionData();
-  const modal = document.getElementById('passkey-password-modal');
-  if (modal) modal.classList.add('hidden');
-  pendingPasskeyLogin = null;
-  showToast('Mit Passkey angemeldet!');
-  initMainChatUI();
-}
-
-async function handlePasskeyLogin() {
-  const statusEl = document.getElementById('login-status');
-  const btn = document.getElementById('passkey-login-btn');
-
-  if (!isPasskeySupported()) {
-    if (statusEl) statusEl.textContent = 'Passkeys werden von diesem Browser nicht unterstützt.';
-    return;
-  }
-
-  const identifierInput = document.getElementById('login-user-identifier');
-  const identifier = identifierInput ? identifierInput.value.trim() : '';
-
-  if (btn) btn.disabled = true;
-  if (statusEl) statusEl.textContent = 'Passkey wird geprüft...';
-
-  try {
-    const optionsRes = await fetch('/api/passkeys/login/options', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(identifier ? { identifier } : {})
-    });
-    const optionsData = await optionsRes.json();
-    if (!optionsRes.ok) throw new Error(optionsData.error || 'Passkey-Anmeldung konnte nicht gestartet werden.');
-
-    const { startAuthentication } = await loadSimpleWebAuthnBrowser();
-    const response = await startAuthentication({ optionsJSON: optionsData.options });
-
-    const verifyRes = await fetch('/api/passkeys/login/verify', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ flowId: optionsData.flowId, response })
-    });
-    const data = await verifyRes.json();
-    if (!verifyRes.ok) throw new Error(data.error || 'Passkey-Anmeldung fehlgeschlagen.');
-
-    const localKey = loadPasskeyLocalKey(data.user.id);
-    if (localKey) {
-      await completePasskeyLogin(data, localKey);
-    } else {
-      pendingPasskeyLogin = data;
-      const modal = document.getElementById('passkey-password-modal');
-      if (modal) modal.classList.remove('hidden');
-      const pwdInput = document.getElementById('passkey-password-input');
-      if (pwdInput) {
-        pwdInput.value = '';
-        pwdInput.focus();
-      }
-      if (statusEl) statusEl.textContent = '';
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('aegis_passkey_key_')) localStorage.removeItem(k);
     }
-  } catch (err) {
-    if (statusEl) statusEl.textContent = err.message;
-    showToast(err.message, true);
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-}
-
-async function handlePasskeyPasswordSubmit() {
-  const pwdInput = document.getElementById('passkey-password-input');
-  const statusEl = document.getElementById('passkey-password-status');
-  const password = pwdInput ? pwdInput.value : '';
-
-  if (!pendingPasskeyLogin || !password) {
-    if (statusEl) statusEl.textContent = 'Bitte Passwort eingeben.';
-    return;
-  }
-
-  try {
-    const privateKey = await decryptPrivateKey(pendingPasskeyLogin.profile.encrypted_private_key, password);
-    const publicKey = await importPublicKey(pendingPasskeyLogin.profile.public_key);
-
-    currentUser = pendingPasskeyLogin.user;
-    userProfile = pendingPasskeyLogin.profile;
-    accessToken = pendingPasskeyLogin.access_token;
-    localKeyPair = { publicKey, privateKey };
-    localPubKeyB64 = pendingPasskeyLogin.profile.public_key;
-
-    await savePasskeyLocalKey(currentUser.id);
-    await saveSessionData();
-
-    const modal = document.getElementById('passkey-password-modal');
-    if (modal) modal.classList.add('hidden');
-    pendingPasskeyLogin = null;
-    showToast('Passkey entsperrt und angemeldet!');
-    initMainChatUI();
-  } catch (err) {
-    if (statusEl) statusEl.textContent = 'Passwort falsch oder Schlüssel konnte nicht entschlüsselt werden.';
-  }
-}
-
-async function handleCreatePasskey() {
-  if (!currentUser) return;
-  const statusEl = document.getElementById('passkey-status');
-  const btn = document.getElementById('passkey-create-btn');
-
-  if (!isPasskeySupported()) {
-    if (statusEl) statusEl.textContent = 'Passkeys werden von diesem Browser nicht unterstützt.';
-    return;
-  }
-
-  if (btn) btn.disabled = true;
-  if (statusEl) statusEl.textContent = 'Passkey wird angelegt...';
-
-  try {
-    const optionsRes = await fetch('/api/passkeys/register/options', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {})
-      }
-    });
-    const optionsData = await optionsRes.json();
-    if (!optionsRes.ok) throw new Error(optionsData.error || 'Passkey konnte nicht gestartet werden.');
-
-    const { startRegistration } = await loadSimpleWebAuthnBrowser();
-    const response = await startRegistration({ optionsJSON: optionsData.options });
-
-    const verifyRes = await fetch('/api/passkeys/register/verify', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {})
-      },
-      body: JSON.stringify({ flowId: optionsData.flowId, response, name: 'Dieses Gerät' })
-    });
-    const data = await verifyRes.json();
-    if (!verifyRes.ok) throw new Error(data.error || 'Passkey konnte nicht gespeichert werden.');
-
-    await savePasskeyLocalKey(currentUser.id);
-    if (statusEl) statusEl.textContent = 'Passkey erfolgreich angelegt.';
-    showToast('Passkey angelegt! Du kannst dich jetzt damit anmelden.');
-    await loadPasskeys();
-  } catch (err) {
-    if (statusEl) statusEl.textContent = err.message;
-    showToast(err.message, true);
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-}
-
-async function loadPasskeys() {
-  const list = document.getElementById('passkey-list');
-  if (!list || !currentUser) return;
-  list.innerHTML = '<li class="passkey-empty">Lade Passkeys...</li>';
-
-  try {
-    const res = await fetch('/api/passkeys', {
-      headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {}
-    });
-    const passkeys = await res.json();
-    if (!res.ok) throw new Error(passkeys.error || 'Passkeys konnten nicht geladen werden.');
-    renderPasskeys(Array.isArray(passkeys) ? passkeys : []);
-  } catch (err) {
-    list.innerHTML = `<li class="passkey-empty">${escapeHtml(err.message)}</li>`;
-  }
-}
-
-function renderPasskeys(passkeys) {
-  const list = document.getElementById('passkey-list');
-  if (!list) return;
-  if (!passkeys.length) {
-    list.innerHTML = '<li class="passkey-empty">Noch kein Passkey auf diesem Konto.</li>';
-    return;
-  }
-
-  list.innerHTML = passkeys.map(p => {
-    const date = p.created_at ? new Date(p.created_at).toLocaleDateString() : '';
-    const type = p.device_type === 'multiDevice' ? 'Synchronisiert' : 'Dieses Gerät';
-    return `<li class="passkey-item">
-      <div><strong>${escapeHtml(p.name || 'Passkey')}</strong><small>${escapeHtml(type)}${date ? ' · ' + escapeHtml(date) : ''}</small></div>
-      <button type="button" class="text-btn danger-text" data-passkey-id="${escapeHtml(p.id)}">Entfernen</button>
-    </li>`;
-  }).join('');
-
-  list.querySelectorAll('[data-passkey-id]').forEach(btn => {
-    btn.addEventListener('click', () => handleDeletePasskey(btn.dataset.passkeyId));
-  });
-}
-
-async function handleDeletePasskey(passkeyId) {
-  if (!passkeyId || !currentUser) return;
-  if (!confirm('Diesen Passkey wirklich entfernen? Du kannst dich danach nur noch mit Passwort anmelden.')) return;
-
-  try {
-    const res = await fetch(`/api/passkeys?id=${encodeURIComponent(passkeyId)}`, {
-      method: 'DELETE',
-      headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {}
-    });
-    if (!res.ok) throw new Error('Passkey konnte nicht entfernt werden.');
-    localStorage.removeItem(PASSKEY_KEY_PREFIX + currentUser.id);
-    showToast('Passkey entfernt.');
-    await loadPasskeys();
-  } catch (err) {
-    showToast(err.message, true);
-  }
+  } catch (e) {}
 }
 
 // --- MAIN CHAT INTERFACE LOGIC ---
@@ -6217,6 +6181,7 @@ async function handleDeletePasskey(passkeyId) {
 async function initMainChatUI() {
   document.getElementById('landing-page').classList.add('hidden');
   document.getElementById('app').classList.remove('hidden');
+  refreshRtcConfig();
 
   const myAvatarEl = document.getElementById('my-avatar');
   const ownName = (userProfile && userProfile.display_name) || currentUser.username;
@@ -6458,23 +6423,23 @@ async function loadAdminSupportTickets() {
     tickets.forEach(ticket => {
       const tr = document.createElement('tr');
       const dateStr = ticket.updated_at ? new Date(ticket.updated_at).toLocaleString() : '-';
-      const rawMessage = ticket.message || '';
+      const rawMessage = ticket.message || (ticket.ciphertext ? '[Ende-zu-Ende-verschlüsselt – Support-Client erforderlich]' : '');
       const msgSnippet = rawMessage ? escapeHtml(rawMessage.length > 70 ? rawMessage.substring(0, 70) + '...' : rawMessage) : '<em>Keine Nachricht</em>';
       const subjectLine = ticket.subject ? `<strong>${escapeHtml(ticket.subject)}</strong><br>` : '';
       const categoryLine = ticket.category ? `<span class="ticket-category">${escapeHtml(ticket.category)}</span> ` : '';
 
       tr.innerHTML = `
-        <td><code>${escapeHtml(ticket.user_number || ticket.id)}</code></td>
+        <td><code>${escapeHtml(ticket.ticket_ref || ticket.id)}</code></td>
         <td style="max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${subjectLine}${categoryLine}${msgSnippet}</td>
         <td><span class="status-badge badge-${(ticket.ticket_status || ticket.status || 'open') === 'open' ? 'inactive' : 'active'}">${escapeHtml(ticket.ticket_status || ticket.status || 'open')}</span></td>
         <td>${dateStr}</td>
         <td style="display: flex; gap: 4px; align-items: center;">
-          <select class="burner-select ticket-status-select" data-ticket-id="${ticket.id}" data-user-number="${escapeHtml(ticket.user_number)}" style="padding: 4px; font-size: 11px;">
+          <select class="burner-select ticket-status-select" data-ticket-id="${ticket.id}" style="padding: 4px; font-size: 11px;">
             <option value="open" ${(ticket.ticket_status || ticket.status) === 'open' ? 'selected' : ''}>Offen</option>
             <option value="in_progress" ${(ticket.ticket_status || ticket.status) === 'in_progress' ? 'selected' : ''}>In Bearbeitung</option>
             <option value="resolved" ${(ticket.ticket_status || ticket.status) === 'resolved' ? 'selected' : ''}>Gelöst</option>
           </select>
-          <button class="btn primary-btn open-support-reply-btn" style="padding: 4px 8px; font-size: 11px; width: auto;" data-user-number="${escapeHtml(ticket.user_number)}" data-ticket-id="${escapeHtml(ticket.id)}">Antworten / Chat</button>
+          <button class="btn primary-btn open-support-reply-btn" style="padding: 4px 8px; font-size: 11px; width: auto;" data-ticket-id="${escapeHtml(ticket.id)}">Antworten</button>
         </td>
       `;
       tbody.appendChild(tr);
@@ -6909,7 +6874,7 @@ async function loadContactsFromApi() {
             let sharedKey = null;
             if (!isSupportContact) {
               const peerKey = await importPublicKey(keyData.public_key);
-              sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerKey);
+              sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerKey, keyData.public_key);
             }
             contacts.push({
               number: item.contact_number,
@@ -7177,7 +7142,7 @@ async function addOrResolveContact(rawNumber, options = {}) {
   if (!resolvedIsSupport) {
     try {
       peerPubKeyObj = await importPublicKey(data.public_key);
-      sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerPubKeyObj);
+      sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerPubKeyObj, data.public_key);
     } catch (e) {
       throw new Error("Public Key nicht verfügbar");
     }
@@ -7400,16 +7365,33 @@ async function handleSendGroupMessage(text) {
 
 async function handleSaveProfileSettings() {
   const dnInput = document.getElementById('settings-display-name-input');
-  const avInput = document.getElementById('settings-avatar-url-input');
+  const avInput = document.getElementById('settings-avatar-file-input');
   const bioInput = document.getElementById('settings-bio-input');
   const shareToggle = document.getElementById('settings-share-profile-toggle');
 
   const displayName = dnInput ? dnInput.value.trim() : '';
-  const avatarUrl = avInput ? avInput.value.trim() : '';
+  const avatarFile = avInput && avInput.files && avInput.files[0] ? avInput.files[0] : null;
   const bio = bioInput ? bioInput.value.trim().slice(0, 160) : '';
   const shareProfile = shareToggle ? shareToggle.checked : true;
 
   try {
+    let avatarUrl = userProfile ? userProfile.avatar_url : null;
+    if (avatarFile) {
+      if (!avatarFile.type.startsWith('image/')) throw new Error('Bitte eine Bilddatei auswählen.');
+      if (avatarFile.size > 512 * 1024) throw new Error('Profilbild ist zu groß (max. 512 KB).');
+      const upRes = await fetch('/api/avatar', {
+        method: 'POST',
+        headers: {
+          'Content-Type': avatarFile.type,
+          'Authorization': `Bearer ${accessToken}`
+        },
+        body: await avatarFile.arrayBuffer()
+      });
+      const upData = await upRes.json();
+      if (!upRes.ok) throw new Error(upData.error || 'Profilbild-Upload fehlgeschlagen.');
+      avatarUrl = upData.avatar_url || null;
+      if (avInput) avInput.value = '';
+    }
     const res = await fetch('/api/profiles/update', {
       method: 'PATCH',
       headers: {
@@ -7418,7 +7400,6 @@ async function handleSaveProfileSettings() {
       },
       body: JSON.stringify({
         display_name: displayName,
-        avatar_url: avatarUrl,
         bio: bio,
         share_profile: shareProfile
       })
@@ -7711,7 +7692,7 @@ async function handleSendMessage(e) {
       if (activeContact.pubKeyB64) {
         try {
           const peerKey = await importPublicKey(activeContact.pubKeyB64);
-          activeContact.sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerKey);
+          activeContact.sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerKey, activeContact.pubKeyB64);
         } catch (e) {
           throw new Error('Verschlüsselungsschlüssel (Shared Key) konnte nicht abgeleitet werden. Bitte Kontakt erneut hinzufügen.');
         }
@@ -9036,6 +9017,12 @@ function handleRealtimeEvent(data) {
     case 'typing':
       showTypingIndicatorFor(data);
       break;
+    case 'session_revoked':
+      try { clearSessionData(); } catch (e) {}
+      try { localStorage.removeItem(SAVED_LOGIN_KEY); } catch (e) {}
+      showToast('Sitzung wurde vom Server widerrufen. Bitte erneut anmelden.', true);
+      setTimeout(() => location.reload(), 800);
+      break;
     default:
       break;
   }
@@ -9054,7 +9041,7 @@ function scheduleRealtimeReconnect() {
   }, delay);
 }
 
-function connectRealtimeWebSocket() {
+async function connectRealtimeWebSocket() {
   if (!accessToken) return;
   realtimeManualClose = false;
   if (realtimeReconnectTimer) {
@@ -9090,8 +9077,23 @@ function connectRealtimeWebSocket() {
     });
   }
 
+  let wsTicket = null;
+  try {
+    const tRes = await fetch('/api/ws-ticket', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${accessToken}` }
+    });
+    if (tRes.ok) {
+      const tData = await tRes.json();
+      wsTicket = tData.ticket || null;
+    }
+  } catch (e) {}
+  if (!wsTicket) {
+    scheduleRealtimeReconnect();
+    return;
+  }
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const url = `${protocol}//${window.location.host}/ws?token=${encodeURIComponent(accessToken)}`;
+  const url = `${protocol}//${window.location.host}/ws?ticket=${encodeURIComponent(wsTicket)}`;
   let ws;
   try {
     ws = new WebSocket(url);

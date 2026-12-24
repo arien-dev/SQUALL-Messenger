@@ -114,27 +114,16 @@ async function encryptWebPushPayload(subscriptionKeys, payloadText) {
 
 // Baut die Push-Nutzlast für eine neue Nachricht. Klartext-Inhalte kennt der Server nicht
 // (E2EE), daher enthält die Nutzlast nur Absender-Hinweis, Chat-Ziel und Typ.
-export function buildMessagePushPayload({ senderProfile, senderNumber, roomId, messageId, isCall = false }) {
-  const sharesProfile = !senderProfile || (senderProfile.share_profile !== 0 && senderProfile.share_profile !== false);
-  const senderName = sharesProfile
-    ? String((senderProfile && (senderProfile.display_name || senderProfile.username)) || "").trim().slice(0, 60)
-    : "";
-  const chatNumber = String(senderNumber || "").trim() || null;
-  const payload = {
+export function buildMessagePushPayload({ roomId, messageId, isCall = false }) {
+  // Push-Inhalte enthalten bewusst keine Namen, Nummern oder Nachrichtentexte
+  // (Schutz vor Offenlegung gegenüber Push-Anbietern und auf Sperrbildschirmen).
+  return {
     type: isCall ? "call" : "message",
-    chat_number: chatNumber,
     room_id: roomId || null,
     message_id: messageId || null,
-    sender_name: senderName || null
+    title: "SQUALL",
+    body: isCall ? "Eingehender Anruf" : "Neue Nachricht"
   };
-  if (isCall) {
-    payload.title = "SQUALL Anruf";
-    payload.body = senderName ? `Eingehender Anruf von ${senderName}` : "Eingehender Anruf...";
-  } else {
-    payload.title = senderName || "SQUALL";
-    payload.body = "Neue Nachricht";
-  }
-  return payload;
 }
 
 async function sendWebPush(env, userId, payloadObj) {
@@ -263,7 +252,6 @@ function buildFcmMessage(token, payloadObj) {
       notification: { title, body },
       data: {
         type: String(type),
-        ...(payloadObj.chat_number ? { chat_number: String(payloadObj.chat_number) } : {}),
         ...(payloadObj.room_id ? { room_id: String(payloadObj.room_id) } : {}),
         ...(payloadObj.message_id ? { message_id: String(payloadObj.message_id) } : {})
       },
