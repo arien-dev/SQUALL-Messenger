@@ -1316,11 +1316,96 @@ async function handleApi(request, env, ctx, url) {
   return errorResponse("Endpoint nicht gefunden.", 404);
 }
 
+// ---------- Neueste Client-Releases von GitHub (Download-Seite) ----------
+const RELEASE_REPOS = {
+  linux: { repo: "arien-dev/squall-linux", isMainAsset: (name) => /\.appimage$/i.test(name) },
+  android: { repo: "arien-dev/squall-android", isMainAsset: (name) => /\.apk$/i.test(name) }
+};
+
+async function handleLatestReleases(request, env, ctx) {
+  const cache = typeof caches !== "undefined" && caches.default ? caches.default : null;
+  const cacheKey = new Request("https://squall.internal/api/releases/latest", { method: "GET" });
+  if (cache) {
+    const hit = await cache.match(cacheKey);
+    if (hit) return hit;
+  }
+  const headers = {
+    "Accept": "application/vnd.github+json",
+    "User-Agent": "SQUALL-Website/3.0"
+  };
+  if (env.GITHUB_TOKEN) headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
+  const result = { fetched_at: new Date().toISOString() };
+  for (const [platform, cfg] of Object.entries(RELEASE_REPOS)) {
+    try {
+      const res = await fetchWithTimeout(`https://api.github.com/repos/${cfg.repo}/releases/latest`, { headers }, 8000);
+      if (!res.ok) {
+        result[platform] = {
+          error: `GitHub-Release konnte nicht geladen werden (Status ${res.status}).`,
+          status: res.status,
+          repo: cfg.repo
+        };
+        continue;
+      }
+      const rel = await res.json();
+      const assets = Array.isArray(rel.assets) ? rel.assets : [];
+      const mainAsset = assets.find((a) => a && typeof a.name === "string" && cfg.isMainAsset(a.name));
+      const checksumAsset = assets.find((a) => a && /\.sha256$/i.test(a.name || ""));
+      result[platform] = {
+        repo: cfg.repo,
+        tag: rel.tag_name || "",
+        name: rel.name || rel.tag_name || "",
+        html_url: rel.html_url || `https://github.com/${cfg.repo}/releases`,
+        published_at: rel.published_at || null,
+        asset: mainAsset ? {
+          name: mainAsset.name,
+          size: mainAsset.size,
+          browser_download_url: mainAsset.browser_download_url
+        } : null,
+        checksum: checksumAsset ? {
+          name: checksumAsset.name,
+          browser_download_url: checksumAsset.browser_download_url
+        } : null
+      };
+    } catch (e) {
+      result[platform] = { error: "GitHub-Release konnte nicht geladen werden.", repo: cfg.repo };
+    }
+  }
+  const response = jsonResponse(result, 200, { "Cache-Control": "public, max-age=600, s-maxage=900" });
+  if (cache) ctx.waitUntil(cache.put(cacheKey, response.clone()));
+  return response;
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === "/ws") {
       return handleWebSocket(request, env, url);
+    }
+    if (url.pathname === "/api/releases/latest") {
+      if (request.method === "OPTIONS") {
+        return new Response(null, { status: 204, headers: CORS_HEADERS });
+      }
+      if (request.method !== "GET") {
+        return errorResponse("Methode nicht erlaubt.", 405);
+      }
+      try {
+        return await handleLatestReleases(request, env, ctx);
+      } catch (err) {
+        return errorResponse("Releases konnten nicht geladen werden.", 502);
+      }
+    }
+    const assetAliases = {
+      "/impressum": "/public/impressum",
+      "/datenschutz": "/public/datenschutz",
+      "/agb": "/public/agb",
+      "/download": "/public/download",
+      "/downloads": "/public/download"
+    };
+    if (assetAliases[url.pathname] && (request.method === "GET" || request.method === "HEAD")) {
+      if (!env.ASSETS) return new Response("Not found", { status: 404 });
+      const assetUrl = new URL(request.url);
+      assetUrl.pathname = assetAliases[url.pathname];
+      return env.ASSETS.fetch(new Request(assetUrl.toString(), { method: request.method, headers: request.headers }));
     }
     if (!url.pathname.startsWith("/api/")) {
       return env.ASSETS ? env.ASSETS.fetch(request) : new Response("Not found", { status: 404 });

@@ -8,10 +8,10 @@
   <link rel="stylesheet" href="/style.css">
   <style>
     .legal-container {
-      max-width: 800px;
+      max-width: 820px;
       margin: 40px auto;
       padding: 32px;
-      line-height: 1.6;
+      line-height: 1.65;
     }
     .legal-header {
       margin-bottom: 24px;
@@ -32,10 +32,40 @@
       color: var(--accent-cyan);
       margin-bottom: 12px;
     }
-    .legal-section p, .legal-section li {
+    .legal-section h3 {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text-bright);
+      margin: 12px 0 6px;
+    }
+    .legal-section p, .legal-section address, .legal-section li {
       color: var(--text-secondary);
       font-size: 14px;
       margin-bottom: 8px;
+    }
+    .legal-section ul, .legal-section ol {
+      padding-left: 20px;
+      margin-bottom: 10px;
+    }
+    .legal-section a {
+      color: var(--accent-cyan);
+    }
+    .legal-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 8px 0 12px;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+    .legal-table th, .legal-table td {
+      border: 1px solid var(--border-glass);
+      padding: 8px 10px;
+      text-align: left;
+      vertical-align: top;
+    }
+    .legal-table th {
+      color: var(--text-bright);
+      font-weight: 600;
     }
     .back-link {
       display: inline-flex;
@@ -46,6 +76,16 @@
       font-weight: 600;
       margin-bottom: 20px;
     }
+    .legal-nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      margin-top: 28px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border-glass);
+      font-size: 13px;
+    }
+    .legal-nav a { color: var(--accent-cyan); text-decoration: none; }
   </style>
 </head>
 <body>
@@ -58,28 +98,134 @@
     <a href="/" class="back-link">← Zurück zu SQUALL</a>
 
     <div class="legal-header">
-      <h1>Datenschutzerklärung (DSGVO)</h1>
-      <p style="color: var(--text-muted); font-size: 13px;">Datenschutz nach dem Prinzip der Datenminimierung</p>
+      <h1>Datenschutzerklärung</h1>
+      <p style="color: var(--text-muted); font-size: 13px;">Informationen über die Verarbeitung personenbezogener Daten nach der EU-Datenschutz-Grundverordnung (DSGVO)</p>
     </div>
 
     <div class="legal-section">
-      <h2>1. Datenschutz auf einen Blick</h2>
-      <p>SQUALL ist nach dem Prinzip des Datenminimalismus konzipiert. Es werden weder E-Mail-Adressen, Klarnamen noch Telefonnummern erhoben. Die Kommunikation erfolgt Ende-zu-Ende-verschlüsselt direkt zwischen den Endgeräten.</p>
+      <h2>1. Verantwortlicher</h2>
+      <address>
+        SQUALL Security Communications Project<br>
+        Arien Tschemeris<br>
+        Ludwig-Herr-Straße 9<br>
+        70806 Kornwestheim, Deutschland<br>
+        E-Mail: <a href="mailto:a.tschemeris@atomicmail.io">a.tschemeris@atomicmail.io</a>
+      </address>
+      <p>Datenschutzanfragen und Betroffenenrechte können Sie unter dieser Adresse oder über ein Support-Ticket in der App (Support-ID <code>11111111</code>) stellen.</p>
     </div>
 
     <div class="legal-section">
-      <h2>2. Ende-zu-Ende-Verschlüsselung &amp; Schlüsselspeicherung</h2>
-      <p>Sämtliche Nachrichten, Sprachnachrichten und Medienanhänge werden lokal auf Ihrem Endgerät Ende-zu-Ende verschlüsselt. Private Schlüssel verbleiben ausschließlich verschlüsselt in Ihrer Browser-Sitzung und verlassen zu keinem Zeitpunkt Ihr Gerät.</p>
+      <h2>2. Geltung, Grundsätze und Überblick</h2>
+      <p>SQUALL ist nach dem Prinzip der Datenminimierung und des Datenschutzes durch Technikgestaltung (Art. 25 DSGVO) aufgebaut. Es werden keine E-Mail-Adressen, Klarnamen oder Telefonnummern zur Registrierung verlangt. Die Nutzung erfolgt über eine zufällig erzeugte 8-stellige numerische ID und einen selbst gewählten Nutzernamen. Es gibt keine Werbung, kein Nutzer-Tracking und keinen Verkauf von Daten.</p>
+      <p>Trotz Ende-zu-Ende-Verschlüsselung der Inhalte fallen technisch notwendige Metadaten (z. B. Zeitstempel, Sender-/Empfängerkennung, Verbindungsdaten) an. Diese Erklärung beschreibt vollständig, welche Daten wo verarbeitet werden.</p>
     </div>
 
     <div class="legal-section">
-      <h2>3. Speicherung &amp; Aufbewahrung</h2>
-      <p>Nachrichten werden ausschließlich verschlüsselt gespeichert und in Echtzeit zugestellt. Standardmäßig bleiben Chats dauerhaft erhalten. Pro Chat kann eine Aufbewahrungsdauer (1 Stunde, 24 Stunden, 7 Tage oder 30 Tage), „Nach Ansehen löschen“ oder „Dauerhaft speichern“ eingestellt werden. Abgelaufene Nachrichten werden automatisch entfernt (regelmäßige Bereinigung + sofortige Entfernung bei „Nach Ansehen löschen“). Zusätzlich können Sie einzelne oder alle Chats jederzeit in den Einstellungen löschen.</p>
+      <h2>3. Hosting und Infrastruktur (Cloudflare)</h2>
+      <p>Die Web-App, das Backend und die Speicher werden über Cloudflare, Inc. (101 Townsend St., San Francisco, CA 94107, USA) betrieben. Genutzt werden Cloudflare Workers, Static Assets, D1 (Datenbank), R2 (Dateispeicher) und Durable Objects (Echtzeit-WebSockets).</p>
+      <p>Beim Aufruf der Seiten und der API verarbeitet Cloudflare technisch notwendige Verbindungsdaten wie IP-Adresse, Zeitpunkt, angeforderte Ressource, User-Agent und Browserinformationen zur Auslieferung, Sicherheit und Fehlerabwehr. Rechtsgrundlage ist Art. 6 Abs. 1 lit. f DSGVO (berechtigtes Interesse an sicherem und funktionsfähigem Betrieb). Soweit Cloudflare Daten als Auftragsverarbeiter verarbeitet, erfolgt dies auf Grundlage von Art. 28 DSGVO. Die Übermittlung in Drittländer stützt sich auf die von Cloudflare bereitgestellten Garantien (EU-Standardvertragsklauseln bzw. EU-US Data Privacy Framework).</p>
+      <p>Die Betreiber greifen nur im Rahmen der Administration und Support-Bearbeitung auf die Datenbank zu. Dabei sind Inhalte von Nachrichten, Dateien und Sprachnachrichten Ende-zu-Ende-verschlüsselt und für die Betreiber nicht lesbar.</p>
     </div>
 
     <div class="legal-section">
-      <h2>4. Push-Benachrichtigungen</h2>
-      <p>Sofern Sie Push-Benachrichtigungen aktivieren, wird ein anonymer Web-Push-Token verarbeitet. Nachrichten-Inhalte werden in Push-Payloads anonymisiert übermittelt ("Neue Nachricht empfangen"), ohne sensible Daten offenzulegen.</p>
+      <h2>4. Konto, Anmeldung und Sicherheitsmerkmale</h2>
+      <h3>4.1 Registrierung und Anmeldung</h3>
+      <p>Bei der Registrierung werden folgende Daten verarbeitet: Nutzername, Passwort (ausschließlich als gesalzener PBKDF2-Hash mit SHA-256, niemals im Klartext), die 8-stellige Haupt-ID, der öffentliche kryptografische Schlüssel und ein mit Ihrem Passwort verschlüsselter privater Schlüssel. Der verschlüsselte private Schlüssel wird gespeichert, damit Sie sich auf einem neuen Gerät oder per Passkey anmelden können; ohne Ihr Passwort ist er nicht entschlüsselbar. Die Schlüsselableitung und Ver-/Entschlüsselung erfolgen lokal in Ihrem Browser (Web Crypto API).</p>
+      <h3>4.2 Passkeys (WebAuthn)</h3>
+      <p>Optional können Sie Passkeys einrichten. Gespeichert werden die Credential-ID, der öffentliche Schlüssel, der Signaturzähler, Angaben zum Authenticator (Gerätetyp, Backup-Status), ein frei wählbarer Name und der Zeitpunkt der letzten Nutzung. Biometrische Daten verbleiben ausschließlich auf Ihrem Gerät und werden nie an uns übertragen. Rechtsgrundlage ist Art. 6 Abs. 1 lit. b DSGVO (Vertrag/ Nutzung) und Ihre Einwilligung durch das Einrichten des Passkeys.</p>
+      <h3>4.3 Profilangaben</h3>
+      <p>Freiwillig und jederzeit änderbar sind Anzeigename, Kurzbeschreibung (Bio), Avatar (als URL oder Referenz), Sichtbarkeit des Profils („Profil teilen“) und eine eventuelle Notfall-/Panik-Passwortkonfiguration (gehasht). Diese Angaben können von anderen Nutzern gesehen werden, soweit Sie das Profil teilen bzw. einem Kontakt zugeordnet sind. Rechtsgrundlage: Art. 6 Abs. 1 lit. b DSGVO.</p>
+      <h3>4.4 Burner-IDs und Kontakte</h3>
+      <p>Sie können zusätzliche, kurzlebige Burner-IDs erzeugen (Nummer, Status, Ablaufzeitpunkt). In Ihrer Kontaktliste werden die Kontaktnummer, ein optionaler Spitzname und Zeitpunkt der Anlage gespeichert. Beides dient allein der Bereitstellung der Chat-Funktion (Art. 6 Abs. 1 lit. b DSGVO).</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>5. Nachrichten, Medien und Metadaten</h2>
+      <p>Nachrichten, Sprachnachrichten, Fotos, Dateien, Standortnachrichten und Event-Nachrichten werden auf Ihrem Gerät Ende-zu-Ende verschlüsselt (AES-GCM-256 mit einem pro Nachricht frischen IV, ausgehandelt über ECDH P-256). Der Server speichert nur den verschlüsselten Inhalt (Ciphertext und IV), nicht den Klartext und keine Schlüssel. Mediendateien werden verschlüsselt in R2 abgelegt und über eine unratbare Datei-ID abgerufen.</p>
+      <p>Server-seitig verarbeitet werden technisch notwendige Metadaten:</p>
+      <ul>
+        <li>Raum-ID (aus den beteiligten Nutzer-IDs abgeleitet), Sender- und Empfängernummer bzw. -ID</li>
+        <li>Zeitpunkt der Erstellung, Zustellung („zugestellt“), Lesebestätigung („gelesen“) und Aufbewahrung (Ablaufzeitpunkt, „Nach Ansehen löschen“)</li>
+        <li>Chat-Einstellungen (Aufbewahrungsdauer) und Löschzeitpunkte pro Nutzer</li>
+        <li>Größe und Abrufzeitpunkt hochgeladener Dateien</li>
+      </ul>
+      <p>Lesebestätigungen können Sie in den Einstellungen deaktivieren. Die Zustellbestätigung bleibt dann aktiv. Rechtsgrundlage der Verarbeitung ist Art. 6 Abs. 1 lit. b DSGVO (Bereitstellung des Messengers) sowie Art. 6 Abs. 1 lit. f DSGVO (Missbrauchs- und Ressourcenschutz).</p>
+      <p>Die Verschlüsselung schützt Inhalte vor dem Serverbetreiber und Dritten. Sie schützt nicht vor einem kompromittierten Endgerät, Schadsoftware, Bildschirmaufnahmen oder einem Gesprächspartner, der Inhalte weitergibt.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>6. Aufbewahrung und Löschung</h2>
+      <p>Standardmäßig bleiben Nachrichten dauerhaft gespeichert. Pro Chat können Sie „Nach Ansehen löschen“, eine Dauer (1 Stunde, 24 Stunden, 7 Tage oder 30 Tage) oder „Dauerhaft speichern“ wählen. Abgelaufene Nachrichten werden automatisch gelöscht (sofortige Filterung und regelmäßige Bereinigung alle 15 Minuten). „Nach Ansehen löschen“ entfernt eine Nachricht nach der Anzeige beim Empfänger.</p>
+      <p>Sie können einzelne Nachrichten, einzelne Chats oder alle Chats jederzeit in den Einstellungen löschen. Gelöschte Inhalte sind nicht wiederherstellbar. Bei der Kontolöschung werden Nachrichten (soweit Sie Sender oder Empfänger sind), Chat-Zustände, Push- und FCM-Tokens, Kontakte, Burner-IDs, Support-Tickets, Passkeys, Profil und Konto aus der aktiven Datenbank entfernt. Eine Deaktivierung sperrt das Konto, löscht die Daten aber nicht.</p>
+      <p>Technische Protokolle von Cloudflare können aus Sicherheits- und Betriebsgründen für einen begrenzten Zeitraum vorgehalten werden; darauf haben wir keinen Einfluss im Einzelnen. Gesetzliche Aufbewahrungspflichten bestehen für die genannten Daten nicht.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>7. Telefonie, Videoanrufe und Stimmverfremdung</h2>
+      <p>Sprach- und Videoanrufe laufen direkt zwischen den Endgeräten per WebRTC (Peer-to-Peer), soweit eine direkte Verbindung möglich ist. Für den Verbindungsaufbau werden STUN-Server von Google (<code>stun.l.google.com</code>, <code>stun1.l.google.com</code>) genutzt. Dabei werden Ihre IP-Adresse und die Ihres Gesprächspartners sowie Verbindungsinformationen an diese Server und – bei direkter Verbindung – an den Gesprächspartner übermittelt. Eine Aufzeichnung durch uns findet nicht statt; Anrufsignale (Einladung, Annahme, Ablehnung) werden nur kurzzeitig als verschlüsselte Nachrichten übertragen.</p>
+      <p>Mikrofon und Kamera werden nur nach Ihrer ausdrücklichen Browser-Freigabe und nur während eines Anrufs aktiviert. Die Stimmverfremdung (Voice Masking) erfolgt lokal auf Ihrem Gerät. Rechtsgrundlage ist Art. 6 Abs. 1 lit. b DSGVO. Die Nutzung von Google-STUN stützt sich auf Art. 6 Abs. 1 lit. f DSGVO ( technisch notwendiger Verbindungsaufbau).</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>8. Standort und Karten</h2>
+      <p>Die Standortfunktion ist freiwillig. Wenn Sie „Meinen Standort verwenden“ wählen, fragt der Browser nach Ihrer Freigabe und ermittelt die Koordinaten lokal. Zum Anzeigen und Suchen von Adressen fragt unser Server die Nominatim-API von OpenStreetMap ab; dabei werden die Suchanfrage bzw. Koordinaten und technisch bedingt die Server-IP (nicht Ihre) an OpenStreetMap übermittelt. In gesendeten Standortnachrichten werden die Koordinaten Ende-zu-Ende-verschlüsselt übertragen. Beim Öffnen eingebetteter Karten von openstreetmap.org wird Ihre IP-Adresse an OpenStreetMap übermittelt.</p>
+      <p>Rechtsgrundlage für die Standortbestimmung ist Ihre Einwilligung durch die Browser-Freigabe (Art. 6 Abs. 1 lit. a DSGVO), für die Kartendarstellung Art. 6 Abs. 1 lit. b DSGVO. Sie können die Freigabe jederzeit in den Browsereinstellungen widerrufen.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>9. Link-Vorschauen</h2>
+      <p>Wenn Sie einen Link versenden, ruft unser Server die Zielseite ab, um Titel, Beschreibung, Vorschaubild und Favicon zu ermitteln (Open-Graph-/Meta-Daten). Die Zielseite sieht dabei die IP-Adresse unseres Servers, nicht Ihre. Die Vorschaudaten werden nur zur Anzeige im Chat verwendet; dabei werden private und lokale Adressen blockiert. Rechtsgrundlage ist Art. 6 Abs. 1 lit. b DSGVO.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>10. Push-Benachrichtigungen</h2>
+      <p>Web-Push ist standardmäßig aus und wird nur nach Ihrer Freigabe aktiviert. Gespeichert wird eine Push-Subscription (Endpunkt-URL und Schlüssel des Browser-Push-Dienstes) zusammen mit Ihrer Nutzer-ID. Für die Android-App werden FCM-Geräte-Tokens (maximal 10 pro Konto) gespeichert. Die Push-Nachricht enthält nur Metadaten und einen allgemeinen Hinweis (keinen Klartext, keine Anhänge). Beim Abmelden oder bei der Notfall-Sperre werden die Tokens entfernt. Rechtsgrundlage ist Ihre Einwilligung (Art. 6 Abs. 1 lit. a DSGVO), die Sie jederzeit in den Einstellungen oder über die Browsereinstellungen widerrufen können.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>11. Support-Tickets und E-Mail-Kontakt</h2>
+      <p>Für Support erstellen Sie in der App ein Ticket oder schreiben uns per E-Mail. Ticket-Daten (Nutzer-ID, Supportnummer, Betreff, Kategorie, Nachricht, Status, Zeitstempel) werden im Klartext in der Datenbank gespeichert, damit der Support sie lesen und beantworten kann. Bitte senden Sie keine Passwörter oder hochsensiblen Inhalte. Bei E-Mail-Kontakt verarbeiten wir Ihre E-Mail-Adresse und den Inhalt zur Bearbeitung. Rechtsgrundlage ist Art. 6 Abs. 1 lit. b und lit. f DSGVO (Support).</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>12. Cookies, lokaler Speicher und Service Worker</h2>
+      <p>SQUALL setzt keine Tracking- oder Werbe-Cookies ein. Zur Funktion werden lokal auf Ihrem Gerät gespeichert (localStorage/SessionStorage): Anmelde-Token und Sitzung, optional gespeicherter Login, Passkey-Schlüsselmaterial für die laufende Sitzung, Chat- und Anzeigeeinstellungen, Gruppen, Verifizierungsmarkierungen, Stealth-/Sicherheitseinstellungen, Ungelesenzähler, zwischengespeicherter Chatverlauf der Sitzung sowie der Onboarding-Status. Der Service Worker speichert die App-Oberfläche für den Offline-Start und die Benachrichtigungssteuerung. Abmelden oder „Notfall-Sperre“ löscht die lokalen Daten überwiegend; Sie können die Websitedaten jederzeit in den Browsereinstellungen löschen. Rechtsgrundlage ist Art. 6 Abs. 1 lit. b DSGVO bzw. Ihre Einwilligung bei optionalen Funktionen.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>13. Eingebundene Drittinhalte und externe Dienste</h2>
+      <p>Die Web-App lädt zwei Bibliotheken von öffentlichen CDNs: qrcodejs (<code>cdnjs.cloudflare.com</code>, Cloudflare) für die QR-Code-Erzeugung und html5-qrcode (<code>unpkg.com</code>, Cloudflare) für das Scannen. Dabei wird Ihre IP-Adresse an den jeweiligen CDN-Anbieter übermittelt. Beim Aufruf der Download-Seite werden die aktuellen Releases über die GitHub-API (<code>api.github.com</code>, GitHub Inc., USA) abgefragt; dabei wird die IP-Adresse des abfragenden Servers bzw. – bei direktem Abruf – Ihre IP-Adresse an GitHub übermittelt. Der Download selbst erfolgt direkt von GitHub (<code>github.com</code> / <code>objects.githubusercontent.com</code>) nach den dort geltenden Datenschutzbestimmungen.</p>
+      <p>Rechtsgrundlage für die Einbindung ist unser berechtigtes Interesse an einer funktionsfähigen und sicheren Darstellung (Art. 6 Abs. 1 lit. f DSGVO) bzw. bei Download-Nutzung Art. 6 Abs. 1 lit. b DSGVO.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>14. Ihre Rechte als betroffene Person</h2>
+      <p>Sie haben nach der DSGVO das Recht auf Auskunft (Art. 15), Berichtigung (Art. 16), Löschung (Art. 17), Einschränkung der Verarbeitung (Art. 18), Datenübertragbarkeit (Art. 20) und Widerspruch gegen die Verarbeitung auf Grundlage eines berechtigten Interesses (Art. 21). Soweit die Verarbeitung auf Ihrer Einwilligung beruht, können Sie diese jederzeit mit Wirkung für die Zukunft widerrufen (Art. 7 Abs. 3).</p>
+      <p>Da Nachrichteninhalte Ende-zu-Ende-verschlüsselt sind, können wir Ihren Klartext nicht herausgeben oder wiederherstellen; eine Datenübertragbarkeit betrifft daher nur die bei uns gespeicherten Metadaten und Kontodaten. Ihr Konto und viele Daten können Sie direkt in der App löschen. Sie haben zudem das Recht, sich bei einer Datenschutzaufsichtsbehörde zu beschweren (Art. 77 DSGVO), z. B. beim Landesbeauftragten für den Datenschutz und die Informationsfreiheit Baden-Württemberg.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>15. Datensicherheit</h2>
+      <p>Die Übertragung ist per TLS verschlüsselt. Passwörter werden gesalzen mit PBKDF2 (SHA-256) gehasht. Nachrichten und Dateien sind Ende-zu-Ende-verschlüsselt. Administrative Zugriffe sind auf wenige Personen beschränkt. Kein Verfahren bietet absolute Sicherheit; Sie sind selbst dafür verantwortlich, Ihr Passwort, Ihre Passkeys und Ihre Endgeräte zu schützen.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>16. Keine automatisierte Entscheidungsfindung</h2>
+      <p>Eine automatisierte Entscheidungsfindung einschließlich Profiling nach Art. 22 DSGVO findet nicht statt.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>17. Änderungen dieser Erklärung</h2>
+      <p>Wir passen diese Datenschutzerklärung an, wenn sich Funktionen, Rechtslage oder Technik ändern. Es gilt die jeweils auf dieser Seite abrufbare Fassung.</p>
+      <p style="color: var(--text-muted); font-size: 13px;">Stand: Dezember 2026</p>
+    </div>
+
+    <div class="legal-nav">
+      <a href="/impressum">Impressum</a>
+      <a href="/datenschutz">Datenschutz</a>
+      <a href="/agb">AGB</a>
+      <a href="/download">Downloads</a>
+      <a href="/">Zur App</a>
     </div>
   </div>
 </body>
