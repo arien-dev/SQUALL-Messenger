@@ -1,11 +1,26 @@
 // SQUALL – gemeinsame Helfer für den Cloudflare Worker
-// (HTTP-Helfer, Auth/JWT, WebAuthn-Challenges, Passwort-Hashing, Settings, Support-Tickets)
+// (HTTP-Helfer, Auth/JWT, WebAuthn-Challenges, Argon2id, Settings, Support-Tickets, Rate-Limits)
+
+import { argon2id } from "hash-wasm";
 
 export const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Authorization"
 };
+
+export function corsHeadersForRequest(request, env) {
+  const origin = request.headers.get("Origin");
+  if (!origin) return {};
+  const allowedRaw = env.ALLOWED_ORIGINS || "";
+  const defaults = [new URL(request.url).origin, "https://squall.arien-dev.de", "https://localhost", "capacitor://localhost", "http://localhost"];
+  const allowed = new Set([...defaults, ...String(allowedRaw).split(",").map((s) => s.trim()).filter(Boolean)]);
+  if (!allowed.has(origin)) return {};
+  return {
+    "Access-Control-Allow-Origin": origin,
+    "Access-Control-Allow-Credentials": "true",
+    Vary: "Origin"
+  };
+}
 
 export function jsonResponse(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
@@ -28,11 +43,17 @@ export function httpError(status, message) {
   return err;
 }
 
-export async function readJsonBody(request) {
+export async function readJsonBody(request, maxBytes = 1024 * 1024) {
   try {
-    const data = await request.json();
+    const cl = request.headers.get("content-length");
+    if (cl && Number(cl) > maxBytes) throw httpError(413, "Anfrage ist zu groß.");
+    const text = await request.text();
+    if (text.length > maxBytes) throw httpError(413, "Anfrage ist zu groß.");
+    if (!text) return {};
+    const data = JSON.parse(text);
     return data && typeof data === "object" ? data : {};
   } catch (e) {
+    if (e && e.status === 413) throw e;
     return {};
   }
 }
@@ -154,6 +175,7 @@ export function parseTransports(value) {
   }
 }
 
+// WebAuthn ist deaktiviert (P0); Funktionen bleiben für spätere PRF-Migration erhalten.
 export async function storeWebAuthnChallenge(env, { userId = null, type, challenge }) {
   const id = crypto.randomUUID();
   const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
@@ -172,20 +194,9 @@ export async function consumeWebAuthnChallenge(env, id, type) {
   return row;
 }
 
-const PBKDF2_ITERATIONS = 100000;
-const SESSION_TTL_SECONDS = 30 * 24 * 3600;
-
-export async function hashPassword(password) {
-  const enc = new TextEncoder();
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const keyMaterial = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits(
-    { name: "PBKDF2", salt, iterations: PBKDF2_ITERATIONS, hash: "SHA-256" },
-    keyMaterial,
-    256
-  );
-  return `pbkdf2$${PBKDF2_ITERATIONS}$${uint8ArrayToBase64(salt)}$${uint8ArrayToBase64(new Uint8Array(bits))}`;
-}
+const ARGON2_PARAMS = { m: 19456, t: 2, p: 1, hashLength: 32 };
+const SESSION_TTL_SECONDS = 24 * 3600;
+const LEGACY_PBKDF2_MIN_ITERATIONS = 100000;
 
 function timingSafeEqual(a, b) {
   if (a.length !== b.length) return false;
@@ -196,8 +207,58 @@ function timingSafeEqual(a, b) {
   return diff === 0;
 }
 
+async function runArgon2id(password, salt, m, t, p, hashLength) {
+  const key = await argon2id({
+    password,
+    salt,
+    parallelism: p,
+    iterations: t,
+    memorySize: m,
+    hashLength,
+    outputType: "binary"
+  });
+  return new Uint8Array(key);
+}
+
+export async function hashPassword(password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const hash = await runArgon2id(password, salt, ARGON2_PARAMS.m, ARGON2_PARAMS.t, ARGON2_PARAMS.p, ARGON2_PARAMS.hashLength);
+  return `argon2id$m=${ARGON2_PARAMS.m},t=${ARGON2_PARAMS.t},p=${ARGON2_PARAMS.p}$${uint8ArrayToBase64(salt)}$${uint8ArrayToBase64(hash)}`;
+}
+
+export function isLegacyPasswordHash(storedHash) {
+  return typeof storedHash === "string" && storedHash.startsWith("pbkdf2$");
+}
+
 export async function verifyPassword(password, storedHash) {
   if (!storedHash || typeof storedHash !== "string") return false;
+
+  if (storedHash.startsWith("argon2id$")) {
+    const parts = storedHash.split("$");
+    if (parts.length !== 4) return false;
+    const params = {};
+    for (const kv of parts[1].split(",")) {
+      const [k, v] = kv.split("=");
+      params[k] = parseInt(v, 10);
+    }
+    if (!params.m || !params.t || !params.p || params.m < 8192 || params.t < 1 || params.p < 1) return false;
+    let salt;
+    let expected;
+    try {
+      salt = base64ToUint8Array(parts[2]);
+      expected = base64ToUint8Array(parts[3]);
+    } catch (e) {
+      return false;
+    }
+    try {
+      const actual = await runArgon2id(password, salt, params.m, params.t, params.p, expected.length);
+      return timingSafeEqual(uint8ArrayToBase64(actual), uint8ArrayToBase64(expected));
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // Legacy-Fallback: PBKDF2-SHA-256 (wird beim nächsten Login transparent auf Argon2id re-hasht)
   const parts = storedHash.split("$");
   if (parts.length !== 4 || parts[0] !== "pbkdf2") return false;
   const iterations = parseInt(parts[1], 10);
@@ -237,7 +298,14 @@ export async function signToken(env, user) {
   const enc = new TextEncoder();
   const header = { alg: "HS256", typ: "JWT" };
   const now = Math.floor(Date.now() / 1000);
-  const payload = { sub: user.id, username: user.username, iat: now, exp: now + SESSION_TTL_SECONDS };
+  const payload = {
+    sub: user.id,
+    username: user.username,
+    tv: Number.isInteger(user.token_version) ? user.token_version : 0,
+    jti: crypto.randomUUID(),
+    iat: now,
+    exp: now + SESSION_TTL_SECONDS
+  };
   const headerB64 = uint8ArrayToBase64Url(enc.encode(JSON.stringify(header)));
   const payloadB64 = uint8ArrayToBase64Url(enc.encode(JSON.stringify(payload)));
   const unsigned = `${headerB64}.${payloadB64}`;
@@ -261,7 +329,7 @@ export async function verifyToken(env, token) {
     const payload = JSON.parse(payloadStr);
     if (!payload || !payload.sub) return null;
     if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) return null;
-    return { id: payload.sub, username: payload.username || null };
+    return { id: payload.sub, username: payload.username || null, tv: Number.isInteger(payload.tv) ? payload.tv : 0, jti: payload.jti || null };
   } catch (e) {
     return null;
   }
@@ -271,29 +339,41 @@ export async function verifyUserToken(env, token) {
   return verifyToken(env, token);
 }
 
-export async function verifyAdminToken(env, token) {
+function profileRoles(profile) {
+  const roles = new Set();
+  if (profile && profile.role) roles.add(String(profile.role).toLowerCase());
+  if (profile && profile.is_admin) roles.add("admin");
+  return roles;
+}
+
+export async function verifyRoleToken(env, token, allowedRoles) {
   const authUser = await verifyToken(env, token);
   if (!authUser) return null;
   const prof = await env.DB.prepare("SELECT * FROM profiles WHERE id = ?").bind(authUser.id).first();
   if (!prof) return null;
   const profile = normalizeProfile(prof);
-  if (profile.is_admin && !profile.is_disabled) {
-    return { user: { id: authUser.id, username: profile.username }, profile };
-  }
-  return null;
+  if (profile.is_disabled) return null;
+  if (Number(profile.token_version || 0) !== authUser.tv) return null;
+  const roles = profileRoles(profile);
+  const ok = allowedRoles.some((r) => roles.has(r));
+  if (!ok) return null;
+  return { user: { id: authUser.id, username: profile.username, main_number: profile.main_number }, profile, role: [...roles][0] || "user" };
 }
 
-// Prüft Token + Profil (inkl. Deaktivierung) für alle geschützten API-Routen.
+export async function verifyAdminToken(env, token) {
+  return verifyRoleToken(env, token, ["admin", "owner"]);
+}
+
+// Prüft Token + Profil (inkl. Deaktivierung & Token-Version) für alle geschützten API-Routen.
 export async function getAuthUser(env, request) {
   const auth = await verifyToken(env, getBearerToken(request));
   if (!auth) return null;
   const row = await env.DB.prepare("SELECT * FROM profiles WHERE id = ?").bind(auth.id).first();
   if (!row) return null;
   const profile = normalizeProfile(row);
-  if (profile.is_disabled && profile.main_number !== "11111111" && profile.main_number !== "00000000") {
-    return null;
-  }
-  return { user: { id: profile.id, username: profile.username, main_number: profile.main_number }, profile };
+  if (profile.is_disabled) return null;
+  if (Number(profile.token_version || 0) !== auth.tv) return null;
+  return { user: { id: profile.id, username: profile.username, main_number: profile.main_number }, profile, auth };
 }
 
 export async function resolveUserIdFromNumber(env, number) {
@@ -321,6 +401,46 @@ export async function getSettingsMap(env) {
   return map;
 }
 
+export function getClientIp(request) {
+  return request.headers.get("CF-Connecting-IP") || request.headers.get("X-Forwarded-For") || "unknown";
+}
+
+// Einfaches D1-Rate-Limit (fixed window). Gibt { allowed, retryAfter } zurück.
+export async function checkRateLimit(env, key, limit, windowSeconds) {
+  const now = Date.now();
+  const windowMs = windowSeconds * 1000;
+  try {
+    const row = await env.DB.prepare(
+      `INSERT INTO rate_limits (key, count, reset_at) VALUES (?, 1, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         count = CASE WHEN reset_at <= ? THEN 1 ELSE count + 1 END,
+         reset_at = CASE WHEN reset_at <= ? THEN ? ELSE reset_at END
+       RETURNING count, reset_at`
+    ).bind(key, now + windowMs, now, now, now + windowMs).first();
+    const count = row ? Number(row.count) || 0 : 1;
+    const resetAt = row ? Number(row.reset_at) || now + windowMs : now + windowMs;
+    if (count > limit) {
+      return { allowed: false, retryAfter: Math.max(1, Math.ceil((resetAt - now) / 1000)) };
+    }
+    return { allowed: true, retryAfter: 0 };
+  } catch (e) {
+    return { allowed: true, retryAfter: 0 };
+  }
+}
+
+export async function auditLog(env, actorId, action, target = null, metadata = null) {
+  try {
+    await env.DB.prepare(
+      "INSERT INTO admin_audit_log (id, actor_id, action, target, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+    ).bind(crypto.randomUUID(), actorId, action, target, metadata ? JSON.stringify(metadata) : null, new Date().toISOString()).run();
+  } catch (e) {}
+}
+
+export function generateTicketRef() {
+  const bytes = crypto.getRandomValues(new Uint8Array(5));
+  return "SQ-" + uint8ArrayToBase64Url(bytes).replace(/[^A-Za-z0-9]/g, "").slice(0, 10).toUpperCase();
+}
+
 export async function ensureSupportTicket(env, { userId = null, userNumber, message = null, status = null, updateMessage = false }) {
   if (!userNumber) return null;
   const existing = await env.DB.prepare("SELECT * FROM support_tickets WHERE user_number = ? ORDER BY updated_at DESC LIMIT 1").bind(userNumber).first();
@@ -336,8 +456,9 @@ export async function ensureSupportTicket(env, { userId = null, userNumber, mess
   }
   const id = crypto.randomUUID();
   const nextStatus = status || "open";
+  const ticketRef = generateTicketRef();
   await env.DB.prepare(
-    "INSERT INTO support_tickets (id, user_id, user_number, message, status, ticket_status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-  ).bind(id, userId, userNumber, message, nextStatus, nextStatus, nowIso, nowIso).run();
+    "INSERT INTO support_tickets (id, user_id, user_number, message, status, ticket_status, ticket_ref, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).bind(id, userId, userNumber, message, nextStatus, nextStatus, ticketRef, nowIso, nowIso).run();
   return await env.DB.prepare("SELECT * FROM support_tickets WHERE id = ?").bind(id).first();
 }

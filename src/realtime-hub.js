@@ -6,6 +6,11 @@ import { resolveUserIdFromNumber } from "./lib.js";
 import { storeEncryptedMessage, roomIdForUsers, notifyUser, getOwnedNumbers } from "./messages.js";
 import { sendPushNotification, buildMessagePushPayload } from "./push.js";
 
+const MAX_WS_MESSAGE_CHARS = 64 * 1024;
+const WS_RATE_LIMIT = 20; // Nachrichten pro 10 Sekunden
+const WS_RATE_WINDOW_MS = 10 * 1000;
+const reduceProcessed = new Map();
+
 export class RealtimeHub {
   constructor(ctx, env) {
     this.ctx = ctx;
@@ -26,13 +31,36 @@ export class RealtimeHub {
     return delivered;
   }
 
+  async verifyInternalNotify(request, rawBody) {
+    const secret = this.env.DO_INTERNAL_SECRET || this.env.AUTH_SECRET || "";
+    if (!secret) return true;
+    const ts = request.headers.get("X-SQUALL-TS") || "";
+    const sigB64 = request.headers.get("X-SQUALL-SIG") || "";
+    if (!ts || !sigB64) return false;
+    const tsNum = Number(ts);
+    if (!Number.isFinite(tsNum) || Math.abs(Date.now() - tsNum) > 60 * 1000) return false;
+    try {
+      const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+      const raw = atob(sigB64);
+      const sig = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) sig[i] = raw.charCodeAt(i);
+      return await crypto.subtle.verify("HMAC", key, sig, new TextEncoder().encode(ts + "." + rawBody));
+    } catch (e) {
+      return false;
+    }
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
 
     if (url.pathname === "/notify" && request.method === "POST") {
+      const rawBody = await request.text();
+      if (!(await this.verifyInternalNotify(request, rawBody))) {
+        return new Response(JSON.stringify({ ok: false, error: "Forbidden" }), { status: 403, headers: { "Content-Type": "application/json" } });
+      }
       let body = {};
       try {
-        body = await request.json();
+        body = JSON.parse(rawBody);
       } catch (e) {}
       const payload = body && body.payload ? body.payload : body;
       let delivered = 0;
@@ -67,6 +95,14 @@ export class RealtimeHub {
   }
 
   async webSocketMessage(ws, rawMessage) {
+    if (typeof rawMessage === "string" && rawMessage.length > MAX_WS_MESSAGE_CHARS) {
+      try { ws.close(1009, "Message too big"); } catch (e) {}
+      return;
+    }
+    if (rawMessage && rawMessage.byteLength > MAX_WS_MESSAGE_CHARS) {
+      try { ws.close(1009, "Message too big"); } catch (e) {}
+      return;
+    }
     let data = null;
     try {
       const text = typeof rawMessage === "string" ? rawMessage : new TextDecoder().decode(rawMessage);
@@ -86,6 +122,19 @@ export class RealtimeHub {
       return;
     }
 
+    const now = Date.now();
+    const bucket = Math.floor(now / WS_RATE_WINDOW_MS);
+    if (!attachment.rateBucket || attachment.rateBucket !== bucket) {
+      attachment.rateBucket = bucket;
+      attachment.rateCount = 0;
+    }
+    attachment.rateCount = (attachment.rateCount || 0) + 1;
+    if (attachment.rateCount > WS_RATE_LIMIT) {
+      try { ws.send(JSON.stringify({ type: "error", error: "Rate-Limit erreicht." })); } catch (e) {}
+      return;
+    }
+    try { ws.serializeAttachment(attachment); } catch (e) {}
+
     if (data.type === "ping") {
       try { ws.send(JSON.stringify({ type: "pong", ts: Date.now() })); } catch (e) {}
       return;
@@ -93,13 +142,12 @@ export class RealtimeHub {
 
     if (data.type === "typing") {
       try {
-        // Empfänger ausschließlich über die Nummer auflösen; Absender nie aus Client-Daten übernehmen.
         const peerNumber = String(data.recipient_number || "").trim();
         if (!peerNumber) return;
         const peerId = await resolveUserIdFromNumber(this.env, peerNumber);
         if (!peerId || peerId === userId) return;
         const senderRow = await this.env.DB.prepare("SELECT main_number FROM profiles WHERE id = ?").bind(userId).first();
-        const roomId = roomIdForUsers(userId, peerId);
+        const roomId = await roomIdForUsers(this.env, userId, peerId);
         await notifyUser(this.env, peerId, {
           type: "typing",
           from_user_id: userId,
@@ -113,6 +161,20 @@ export class RealtimeHub {
     if (data.type === "send") {
       const clientId = data.client_id || null;
       try {
+        const clientKey = clientId ? `${userId}:${String(clientId).slice(0, 128)}` : null;
+        if (clientKey) {
+          const seen = reduceProcessed.get(clientKey);
+          if (seen && seen > now - 5 * 60 * 1000) {
+            try { ws.send(JSON.stringify({ type: "error", client_id: clientId, error: "Doppelte Nachricht." })); } catch (e) {}
+            return;
+          }
+          reduceProcessed.set(clientKey, now);
+          if (reduceProcessed.size > 5000) {
+            for (const [k, v] of reduceProcessed) {
+              if (v < now - 5 * 60 * 1000) reduceProcessed.delete(k);
+            }
+          }
+        }
         const recipientNumber = String(data.recipient_number || "").trim();
         if (!recipientNumber) throw new Error("recipient_number erforderlich.");
         const owned = await getOwnedNumbers(this.env, userId);

@@ -2,31 +2,25 @@
 // Nachrichtenfluss: Browser (E2EE) -> Worker -> D1 (Pflicht-Speicherung) -> Durable Object -> Empfänger
 
 import {
-  generateRegistrationOptions,
-  verifyRegistrationResponse,
-  generateAuthenticationOptions,
-  verifyAuthenticationResponse
-} from "@simplewebauthn/server";
-
-import {
-  CORS_HEADERS, jsonResponse, errorResponse, readJsonBody, getBearerToken,
+  CORS_HEADERS, corsHeadersForRequest, jsonResponse, errorResponse, readJsonBody, getBearerToken,
   normalizeProfile, normalizeBooleanFields, validateUsername,
   base64UrlToUint8Array, uint8ArrayToBase64Url, getWebAuthnConfig, parseTransports,
-  storeWebAuthnChallenge, consumeWebAuthnChallenge, hashPassword, verifyPassword,
-  signToken, verifyToken, verifyAdminToken, getAuthUser, resolveUserIdFromNumber,
-  getSettingsMap, ensureSupportTicket
+  storeWebAuthnChallenge, consumeWebAuthnChallenge, hashPassword, verifyPassword, isLegacyPasswordHash,
+  signToken, verifyToken, verifyRoleToken, verifyAdminToken, getAuthUser, resolveUserIdFromNumber,
+  getSettingsMap, ensureSupportTicket, checkRateLimit, getClientIp, auditLog, generateTicketRef
 } from "./lib.js";
 import { sendPushNotification, buildMessagePushPayload } from "./push.js";
 import {
   storeEncryptedMessage, serializeMessage, getOwnedNumbers, getRoomMessages,
   getConversationMessages, getChatsForUser, setChatRetention, deleteChatForUser,
   deleteAllChatsForUser, markMessageViewed, purgeExpiredMessages,
-  markMessagesDelivered, markRoomRead, broadcastToUsers
+  markMessagesDelivered, markRoomRead, broadcastToUsers, ensureLegacyRoomsMigrated,
+  getRoomParticipants
 } from "./messages.js";
 
 export { RealtimeHub } from "./realtime-hub.js";
 
-const EMPTY_WEB_PUSH_KEY = "eyJrZXlfb3BzIjpbXSwiZXh0Ijp0cnVlLCJrdHkiOiJFQyIsIngiOiJYc0hhR0pDQUI2MWpkZFV3MTh4Q0MxU2czanpHVmlYcURzeVZwZ0NaYWFnIiwieSI6IjgwMGRzNkNpVU83S0ticC14dEJkRDJESy1ibXFnaDVCMlNMLWs5bDhoc0kiLCJjcnYiOiJQLTI1NiJ9";
+export const SUPPORT_SERVICE_ID = "11111111-1111-1111-1111-111111111111";
 
 // ---------- Link-Vorschau & OpenStreetMap-Geocoding (serverseitiger Proxy) ----------
 const LINK_PREVIEW_TIMEOUT_MS = 7000;
@@ -204,6 +198,50 @@ async function reverseGeocode(lat, lon) {
 }
 
 
+function isAllowedOrigin(request, env) {
+  const origin = request.headers.get("Origin");
+  if (!origin) return true;
+  const url = new URL(request.url);
+  const defaults = [url.origin, "https://squall.arien-dev.de", "https://localhost", "capacitor://localhost", "http://localhost"];
+  const allowed = new Set([...defaults, ...String(env.ALLOWED_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean)]);
+  return allowed.has(origin);
+}
+
+async function canAccessFile(env, auth, fileId) {
+  try {
+    const own = await env.DB.prepare("SELECT room_id, sender_id FROM file_ownership WHERE file_id = ?").bind(fileId).first();
+    if (!own) return true; // Legacy-Objekte ohne Ownership: mindestens authentifiziert
+    if (own.sender_id === auth.user.id) return true;
+    if (own.room_id) {
+      const participants = await getRoomParticipants(env, own.room_id);
+      return participants.includes(auth.user.id);
+    }
+    return false;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function verifyWsAuth(request, env, url) {
+  const ticket = url.searchParams.get("ticket");
+  if (ticket) {
+    const row = await env.DB.prepare("SELECT * FROM ws_tickets WHERE id = ?").bind(ticket).first();
+    if (!row) return null;
+    if (row.used_at || new Date(row.expires_at) <= new Date()) return null;
+    await env.DB.prepare("UPDATE ws_tickets SET used_at = ? WHERE id = ?").bind(new Date().toISOString(), ticket).run();
+    const profile = await env.DB.prepare("SELECT * FROM profiles WHERE id = ?").bind(row.user_id).first();
+    if (!profile || profile.is_disabled) return null;
+    return { id: profile.id, username: profile.username, tv: Number(profile.token_version || 0) };
+  }
+  const token = getBearerToken(request) || url.searchParams.get("token");
+  const auth = await verifyToken(env, token);
+  if (!auth) return null;
+  const row = await env.DB.prepare("SELECT * FROM profiles WHERE id = ?").bind(auth.id).first();
+  if (!row || row.is_disabled) return null;
+  if (Number(row.token_version || 0) !== auth.tv) return null;
+  return { id: row.id, username: row.username, tv: auth.tv };
+}
+
 async function handleWebSocket(request, env, url) {
   if ((request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") {
     return errorResponse("WebSocket-Upgrade erforderlich.", 426);
@@ -211,14 +249,14 @@ async function handleWebSocket(request, env, url) {
   if (!env.REALTIME_HUB) {
     return errorResponse("Durable-Object-Bindung REALTIME_HUB fehlt.", 500);
   }
-  const token = url.searchParams.get("token") || getBearerToken(request);
-  const auth = await verifyToken(env, token);
-  if (!auth) return errorResponse("Nicht autorisiert. Gültiges Token erforderlich.", 401);
+  if (!isAllowedOrigin(request, env)) {
+    return errorResponse("Origin nicht erlaubt.", 403);
+  }
+  const auth = await verifyWsAuth(request, env, url);
+  if (!auth) return errorResponse("Nicht autorisiert. Gültiges Token/Ticket erforderlich.", 401);
   const profile = await env.DB.prepare("SELECT * FROM profiles WHERE id = ?").bind(auth.id).first();
   if (!profile) return errorResponse("Profil nicht gefunden.", 404);
-  if (profile.is_disabled && profile.main_number !== "11111111" && profile.main_number !== "00000000") {
-    return errorResponse("Dein Konto ist derzeit deaktiviert.", 403);
-  }
+  if (profile.is_disabled) return errorResponse("Dein Konto ist derzeit deaktiviert.", 403);
   const stub = env.REALTIME_HUB.get(env.REALTIME_HUB.idFromName("user:" + auth.id));
   const doUrl = new URL("https://realtime-hub.internal/ws");
   doUrl.searchParams.set("uid", auth.id);
@@ -346,48 +384,49 @@ async function handleApi(request, env, ctx, url) {
         `INSERT INTO system_settings (key, value) VALUES (?, ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value`
       ).bind(key, JSON.stringify(value)).run();
+      await auditLog(env, adminCtx.user.id, "settings_update", String(key).slice(0, 100), null);
       return jsonResponse([{ key, value }]);
     }
   }
 
   if (pathname === "/api/admin/support/tickets") {
-    const adminCtx = await verifyAdminToken(env, getBearerToken(request));
-    if (!adminCtx) return errorResponse("Zugriff verweigert. Admin-Rechte erforderlich.", 403);
+    const adminCtx = await verifyRoleToken(env, getBearerToken(request), ["support", "admin", "owner"]);
+    if (!adminCtx) return errorResponse("Zugriff verweigert. Support-/Admin-Rechte erforderlich.", 403);
     if (method === "GET") {
-      const res = await env.DB.prepare("SELECT * FROM support_tickets ORDER BY updated_at DESC").all();
+      const res = await env.DB.prepare(
+        `SELECT id, user_id, ticket_ref, message, subject, category, ciphertext, iv, status, ticket_status, created_at, updated_at
+         FROM support_tickets ORDER BY updated_at DESC`
+      ).all();
       return jsonResponse((res && res.results) || []);
     }
     if (method === "PATCH" || method === "POST") {
       const body = await readJsonBody(request);
-      const { ticket_id, user_number, status, reply_message } = body;
-      let targetUserNumber = user_number;
+      const { ticket_id, ticket_ref, status, reply_message } = body;
       let ticketById = null;
-      if (!targetUserNumber && ticket_id) {
-        ticketById = await env.DB.prepare("SELECT * FROM support_tickets WHERE id = ?").bind(ticket_id).first();
-        targetUserNumber = ticketById ? ticketById.user_number : ticket_id;
+      if (ticket_id) {
+        ticketById = await env.DB.prepare("SELECT * FROM support_tickets WHERE id = ?").bind(String(ticket_id)).first();
+      } else if (ticket_ref) {
+        ticketById = await env.DB.prepare("SELECT * FROM support_tickets WHERE ticket_ref = ?").bind(String(ticket_ref)).first();
       }
-      if (!targetUserNumber) return errorResponse("user_number oder ticket_id erforderlich.", 400);
+      if (!ticketById) return errorResponse("ticket_id oder ticket_ref erforderlich.", 400);
       const updateStatus = status || "in_progress";
-      let ticket;
-      if (ticketById) {
-        const nowIso = new Date().toISOString();
-        await env.DB.prepare("UPDATE support_tickets SET status = ?, ticket_status = ?, updated_at = ? WHERE id = ?")
-          .bind(updateStatus, updateStatus, nowIso, ticketById.id).run();
-        ticket = await env.DB.prepare("SELECT * FROM support_tickets WHERE id = ?").bind(ticketById.id).first();
-      } else {
-        ticket = await ensureSupportTicket(env, { userNumber: targetUserNumber, status: updateStatus });
-      }
+      const nowIso = new Date().toISOString();
+      await env.DB.prepare("UPDATE support_tickets SET status = ?, ticket_status = ?, updated_at = ? WHERE id = ?")
+        .bind(updateStatus, updateStatus, nowIso, ticketById.id).run();
       if (reply_message && typeof reply_message === "string") {
-        // Support-Antworten werden NICHT im Klartext in der Nachrichtentabelle gespeichert.
-        const targetUserId = await resolveUserIdFromNumber(env, targetUserNumber);
-        if (targetUserId) {
-          ctx.waitUntil(sendPushNotification(env, targetUserId, {
+        if (ticketById.user_id) {
+          ctx.waitUntil(sendPushNotification(env, ticketById.user_id, {
             title: "SQUALL Support",
             body: "Neue Support-Antwort erhalten",
             type: "message"
           }));
         }
       }
+      await auditLog(env, adminCtx.user.id, "support_ticket_update", ticketById.id, { status: updateStatus });
+      const ticket = await env.DB.prepare(
+        `SELECT id, user_id, ticket_ref, message, subject, category, ciphertext, iv, status, ticket_status, created_at, updated_at
+         FROM support_tickets WHERE id = ?`
+      ).bind(ticketById.id).first();
       return jsonResponse({ success: true, data: ticket });
     }
   }
@@ -412,6 +451,7 @@ async function handleApi(request, env, ctx, url) {
         return errorResponse("Einladungscode existiert bereits.", 409);
       }
       const created = await env.DB.prepare("SELECT * FROM invite_codes WHERE code = ?").bind(code).first();
+      await auditLog(env, adminCtx.user.id, "invite_create", code, { max_uses: maxUsesNum });
       return jsonResponse([normalizeBooleanFields(created, ["is_active"])]);
     }
     if (method === "DELETE") {
@@ -471,7 +511,9 @@ async function handleApi(request, env, ctx, url) {
     const { user_id, is_disabled } = body;
     if (!user_id || is_disabled === undefined) return errorResponse("user_id und is_disabled erforderlich.", 400);
     const targetDisabledState = is_disabled === true || is_disabled === "true" || is_disabled === 1 ? 1 : 0;
-    await env.DB.prepare("UPDATE profiles SET is_disabled = ? WHERE id = ?").bind(targetDisabledState, user_id).run();
+    await env.DB.prepare("UPDATE profiles SET is_disabled = ?, token_version = token_version + 1 WHERE id = ?").bind(targetDisabledState, user_id).run();
+    await auditLog(env, adminCtx.user.id, targetDisabledState ? "user_freeze" : "user_unfreeze", user_id, null);
+    if (targetDisabledState) await broadcastToUsers(env, [user_id], { type: "session_revoked" });
     const updated = await env.DB.prepare("SELECT * FROM profiles WHERE id = ?").bind(user_id).first();
     return jsonResponse([normalizeProfile(updated)]);
   }
@@ -492,12 +534,12 @@ async function handleApi(request, env, ctx, url) {
     if (!/^\d{8}$/.test(main_number)) {
       return errorResponse("Die Haupt-ID muss aus genau 8 Ziffern bestehen.", 400);
     }
+    const rl = await checkRateLimit(env, `register:${getClientIp(request)}`, 10, 3600);
+    if (!rl.allowed) return jsonResponse({ error: "Zu viele Registrierungsversuche. Bitte später erneut versuchen." }, 429, { "Retry-After": String(rl.retryAfter) });
     const adminCtx = await verifyAdminToken(env, getBearerToken(request));
     const createdByAdmin = !!adminCtx;
-    if (!createdByAdmin) {
-      const valRes = validateUsername(username);
-      if (!valRes.valid) return errorResponse(valRes.error, 400);
-    }
+    const valRes = validateUsername(username);
+    if (!valRes.valid) return errorResponse(valRes.error, 400);
     const settings = await getSettingsMap(env);
     const requireInvite = !!(settings.require_invite_code && settings.require_invite_code.enabled);
     const isMaintenance = !!(settings.maintenance_mode && settings.maintenance_mode.enabled);
@@ -521,9 +563,9 @@ async function handleApi(request, env, ctx, url) {
     const userId = crypto.randomUUID();
     const passwordHash = await hashPassword(password);
     const nowIso = new Date().toISOString();
-    const isOwnerArien = String(username).toLowerCase().trim() === "arien";
-    const userRole = isOwnerArien ? "admin" : (createdByAdmin && body.role ? body.role : "user");
-    const userIsAdmin = userRole === "admin" || isOwnerArien;
+    const allowedRole = createdByAdmin && ["user", "support", "admin"].includes(body.role) ? body.role : "user";
+    const userRole = allowedRole;
+    const userIsAdmin = userRole === "admin";
     try {
       await env.DB.batch([
         env.DB.prepare("INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)").bind(userId, username, passwordHash, nowIso),
@@ -544,7 +586,7 @@ async function handleApi(request, env, ctx, url) {
       ).bind(verifiedInviteRecord.code).run();
     }
     const profileRow = await env.DB.prepare("SELECT * FROM profiles WHERE id = ?").bind(userId).first();
-    const accessToken = await signToken(env, { id: userId, username });
+    const accessToken = await signToken(env, { id: userId, username, token_version: 0 });
     return jsonResponse({
       user: { id: userId, username, main_number },
       profile: normalizeProfile(profileRow),
@@ -556,6 +598,8 @@ async function handleApi(request, env, ctx, url) {
     const body = await readJsonBody(request);
     const { identifier, password } = body;
     if (!identifier || !password) return errorResponse("Nutzername/ID und Passwort erforderlich.", 400);
+    const loginRate = await checkRateLimit(env, `login:${getClientIp(request)}:${String(identifier).slice(0, 64).toLowerCase()}`, 20, 600);
+    if (!loginRate.allowed) return jsonResponse({ error: "Zu viele Anmeldeversuche. Bitte später erneut versuchen." }, 429, { "Retry-After": String(loginRate.retryAfter) });
     const settings = await getSettingsMap(env);
     const isMaintenance = !!(settings.maintenance_mode && settings.maintenance_mode.enabled);
     if (isMaintenance) {
@@ -572,9 +616,9 @@ async function handleApi(request, env, ctx, url) {
     let resolvedUsername = identifier;
     if (/^\d{8}$/.test(identifier)) {
       const profList = await env.DB.prepare("SELECT username, is_disabled FROM profiles WHERE main_number = ?").bind(identifier).first();
-      if (!profList) return errorResponse("Kein Profil zu dieser Haupt-ID gefunden.", 404);
-      if (profList.is_disabled && identifier !== "11111111" && identifier !== "00000000") {
-        return errorResponse("Dein Konto ist derzeit deaktiviert. Bitte kontaktiere den Support oder reaktiviere es.", 403);
+      if (!profList) return errorResponse("Anmeldung fehlgeschlagen. Bitte Zugangsdaten prüfen.", 400);
+      if (profList.is_disabled) {
+        return errorResponse("Dein Konto ist derzeit deaktiviert.", 403);
       }
       resolvedUsername = profList.username;
     }
@@ -582,13 +626,19 @@ async function handleApi(request, env, ctx, url) {
     if (!userRow) return errorResponse("Anmeldung fehlgeschlagen. Bitte Zugangsdaten prüfen.", 400);
     const passwordOk = await verifyPassword(password, userRow.password_hash);
     if (!passwordOk) return errorResponse("Anmeldung fehlgeschlagen. Bitte Zugangsdaten prüfen.", 400);
+    if (isLegacyPasswordHash(userRow.password_hash)) {
+      try {
+        const rehashed = await hashPassword(password);
+        await env.DB.prepare("UPDATE users SET password_hash = ? WHERE id = ?").bind(rehashed, userRow.id).run();
+      } catch (e) {}
+    }
     const profileRow = await env.DB.prepare("SELECT * FROM profiles WHERE id = ?").bind(userRow.id).first();
     if (!profileRow) return errorResponse("Nutzerprofil nicht gefunden.", 404);
     const profile = normalizeProfile(profileRow);
-    if (profile.is_disabled && profile.main_number !== "11111111" && profile.main_number !== "00000000") {
+    if (profile.is_disabled) {
       return errorResponse("Dein Konto ist derzeit deaktiviert.", 403);
     }
-    const accessToken = await signToken(env, { id: userRow.id, username: profile.username });
+    const accessToken = await signToken(env, { id: userRow.id, username: profile.username, token_version: profile.token_version || 0 });
     return jsonResponse({
       user: { id: userRow.id, username: profile.username, main_number: profile.main_number },
       profile,
@@ -601,8 +651,9 @@ async function handleApi(request, env, ctx, url) {
     if (!auth) return errorResponse("Nicht autorisiert. Gültiges Token erforderlich.", 401);
     const body = await readJsonBody(request);
     if (!body.user_id || auth.user.id !== body.user_id) return errorResponse("Keine Berechtigung für diese Aktion.", 403);
-    const result = await env.DB.prepare("UPDATE profiles SET is_disabled = 1 WHERE id = ?").bind(body.user_id).run();
+    const result = await env.DB.prepare("UPDATE profiles SET is_disabled = 1, token_version = token_version + 1 WHERE id = ?").bind(body.user_id).run();
     if (!result || !result.success) return errorResponse("Konto konnte nicht deaktiviert werden.", 500);
+    await broadcastToUsers(env, [body.user_id], { type: "session_revoked" });
     return jsonResponse({ success: true, message: "Konto erfolgreich deaktiviert." });
   }
 
@@ -611,194 +662,45 @@ async function handleApi(request, env, ctx, url) {
     if (!auth) return errorResponse("Nicht autorisiert. Gültiges Token erforderlich.", 401);
     const body = await readJsonBody(request);
     if (!body.user_id || auth.user.id !== body.user_id) return errorResponse("Keine Berechtigung für diese Aktion.", 403);
+    const userId = body.user_id;
+    // R2-Objekte (Dateien, Avatare) vor dem D1-Löschbatch entfernen.
+    if (env.FILES) {
+      try {
+        const ownedFiles = await env.DB.prepare("SELECT file_id FROM file_ownership WHERE sender_id = ?").bind(userId).all();
+        for (const f of ((ownedFiles && ownedFiles.results) || [])) {
+          try { await env.FILES.delete(f.file_id); } catch (e) {}
+        }
+      } catch (e) {}
+      try {
+        const prof = await env.DB.prepare("SELECT avatar_file_id FROM profiles WHERE id = ?").bind(userId).first();
+        if (prof && prof.avatar_file_id) await env.FILES.delete(prof.avatar_file_id);
+      } catch (e) {}
+    }
     await env.DB.batch([
-      env.DB.prepare("DELETE FROM messages WHERE sender_id = ? OR recipient_id = ?").bind(body.user_id, body.user_id),
-      env.DB.prepare("DELETE FROM chat_user_state WHERE user_id = ?").bind(body.user_id),
-      env.DB.prepare("DELETE FROM push_subscriptions WHERE user_id = ?").bind(body.user_id),
-      env.DB.prepare("DELETE FROM fcm_tokens WHERE user_id = ?").bind(body.user_id),
-      env.DB.prepare("DELETE FROM user_contacts WHERE user_id = ?").bind(body.user_id),
-      env.DB.prepare("DELETE FROM disposable_numbers WHERE user_id = ?").bind(body.user_id),
-      env.DB.prepare("DELETE FROM support_tickets WHERE user_id = ?").bind(body.user_id),
-      env.DB.prepare("DELETE FROM profiles WHERE id = ?").bind(body.user_id),
-      env.DB.prepare("DELETE FROM users WHERE id = ?").bind(body.user_id)
+      env.DB.prepare("DELETE FROM messages WHERE sender_id = ? OR recipient_id = ?").bind(userId, userId),
+      env.DB.prepare("DELETE FROM chat_user_state WHERE user_id = ?").bind(userId),
+      env.DB.prepare("DELETE FROM chat_participants WHERE user_id = ?").bind(userId),
+      env.DB.prepare("DELETE FROM push_subscriptions WHERE user_id = ?").bind(userId),
+      env.DB.prepare("DELETE FROM fcm_tokens WHERE user_id = ?").bind(userId),
+      env.DB.prepare("DELETE FROM user_contacts WHERE user_id = ?").bind(userId),
+      env.DB.prepare("DELETE FROM disposable_numbers WHERE user_id = ?").bind(userId),
+      env.DB.prepare("DELETE FROM support_tickets WHERE user_id = ?").bind(userId),
+      env.DB.prepare("DELETE FROM passkeys WHERE user_id = ?").bind(userId),
+      env.DB.prepare("DELETE FROM webauthn_challenges WHERE user_id = ?").bind(userId),
+      env.DB.prepare("DELETE FROM ws_tickets WHERE user_id = ?").bind(userId),
+      env.DB.prepare("DELETE FROM key_bundles WHERE user_id = ?").bind(userId),
+      env.DB.prepare("DELETE FROM one_time_prekeys WHERE user_id = ?").bind(userId),
+      env.DB.prepare("DELETE FROM ratchet_sessions WHERE user_id = ? OR peer_user_id = ?").bind(userId, userId),
+      env.DB.prepare("DELETE FROM file_ownership WHERE sender_id = ?").bind(userId),
+      env.DB.prepare("DELETE FROM profiles WHERE id = ?").bind(userId),
+      env.DB.prepare("DELETE FROM users WHERE id = ?").bind(userId)
     ]);
     return jsonResponse({ success: true, message: "Konto unwiderruflich gelöscht." });
   }
 
-  // ---------- Passkeys (WebAuthn) ----------
-  if (pathname === "/api/passkeys/register/options" && method === "POST") {
-    const auth = await getAuthUser(env, request);
-    if (!auth) return errorResponse("Nicht autorisiert. Gültiges Token erforderlich.", 401);
-    const profile = auth.profile;
-    const existing = await env.DB.prepare("SELECT * FROM passkeys WHERE user_id = ?").bind(auth.user.id).all();
-    const passkeys = (existing && existing.results) || [];
-    const { rpID } = getWebAuthnConfig(env, request);
-    const options = await generateRegistrationOptions({
-      rpName: "SQUALL",
-      rpID,
-      userName: profile.username,
-      userDisplayName: profile.display_name || profile.username,
-      userID: new TextEncoder().encode(auth.user.id),
-      attestationType: "none",
-      excludeCredentials: passkeys.map((p) => ({ id: p.credential_id, transports: parseTransports(p.transports) })),
-      authenticatorSelection: { residentKey: "preferred", userVerification: "preferred" }
-    });
-    const flowId = await storeWebAuthnChallenge(env, { userId: auth.user.id, type: "register", challenge: options.challenge });
-    return jsonResponse({ flowId, options });
-  }
-
-  if (pathname === "/api/passkeys/register/verify" && method === "POST") {
-    const auth = await getAuthUser(env, request);
-    if (!auth) return errorResponse("Nicht autorisiert. Gültiges Token erforderlich.", 401);
-    const body = await readJsonBody(request);
-    const { flowId, response, name } = body;
-    if (!flowId || !response) return errorResponse("flowId und response erforderlich.", 400);
-    const challengeRow = await consumeWebAuthnChallenge(env, flowId, "register");
-    if (!challengeRow || challengeRow.user_id !== auth.user.id) {
-      return errorResponse("Passkey-Anfrage ist abgelaufen. Bitte erneut starten.", 400);
-    }
-    const { rpID, origin } = getWebAuthnConfig(env, request);
-    let verification;
-    try {
-      verification = await verifyRegistrationResponse({
-        response,
-        expectedChallenge: challengeRow.challenge,
-        expectedOrigin: origin,
-        expectedRPID: rpID,
-        requireUserVerification: false
-      });
-    } catch (e) {
-      return errorResponse(e.message || "Passkey konnte nicht verifiziert werden.", 400);
-    }
-    if (!verification.verified || !verification.registrationInfo) {
-      return errorResponse("Passkey konnte nicht verifiziert werden.", 400);
-    }
-    const info = verification.registrationInfo;
-    const credential = info.credential;
-    const passkeyId = crypto.randomUUID();
-    const nowIso = new Date().toISOString();
-    const passkeyName = (name && String(name).trim().slice(0, 60)) || "Passkey";
-    try {
-      await env.DB.prepare(
-        `INSERT INTO passkeys
-          (id, user_id, credential_id, public_key, counter, transports, device_type, backed_up, name, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).bind(
-        passkeyId, auth.user.id, credential.id, uint8ArrayToBase64Url(credential.publicKey),
-        credential.counter || 0, JSON.stringify(credential.transports || []),
-        info.credentialDeviceType || null, info.credentialBackedUp ? 1 : 0, passkeyName, nowIso
-      ).run();
-    } catch (e) {
-      return errorResponse("Dieser Passkey ist bereits registriert.", 409);
-    }
-    return jsonResponse({
-      verified: true,
-      passkey: {
-        id: passkeyId,
-        name: passkeyName,
-        device_type: info.credentialDeviceType || null,
-        backed_up: !!info.credentialBackedUp,
-        created_at: nowIso
-      }
-    });
-  }
-
-  if (pathname === "/api/passkeys") {
-    const auth = await getAuthUser(env, request);
-    if (!auth) return errorResponse("Nicht autorisiert. Gültiges Token erforderlich.", 401);
-    if (method === "GET") {
-      const res = await env.DB.prepare(
-        "SELECT id, name, device_type, backed_up, created_at, last_used_at FROM passkeys WHERE user_id = ? ORDER BY created_at DESC"
-      ).bind(auth.user.id).all();
-      return jsonResponse(((res && res.results) || []).map((row) => normalizeBooleanFields(row, ["backed_up"])));
-    }
-    if (method === "DELETE") {
-      const passkeyId = url.searchParams.get("id");
-      if (!passkeyId) return errorResponse("id erforderlich.", 400);
-      await env.DB.prepare("DELETE FROM passkeys WHERE id = ? AND user_id = ?").bind(passkeyId, auth.user.id).run();
-      return jsonResponse({ success: true });
-    }
-  }
-
-  if (pathname === "/api/passkeys/login/options" && method === "POST") {
-    const body = await readJsonBody(request);
-    const identifier = body.identifier ? String(body.identifier).trim() : "";
-    let userId = null;
-    let allowCredentials = [];
-    if (identifier) {
-      let profile = null;
-      if (/^\d{8}$/.test(identifier)) {
-        profile = await env.DB.prepare("SELECT id FROM profiles WHERE main_number = ?").bind(identifier).first();
-      } else {
-        profile = await env.DB.prepare("SELECT id FROM profiles WHERE lower(username) = lower(?)").bind(identifier).first();
-      }
-      if (!profile) return errorResponse("Kein Konto zu dieser ID gefunden.", 404);
-      userId = profile.id;
-      const res = await env.DB.prepare("SELECT credential_id, transports FROM passkeys WHERE user_id = ?").bind(userId).all();
-      const passkeys = (res && res.results) || [];
-      if (passkeys.length === 0) {
-        return errorResponse("Für dieses Konto ist noch kein Passkey eingerichtet. Lege ihn zuerst in den Einstellungen an.", 404);
-      }
-      allowCredentials = passkeys.map((p) => ({ id: p.credential_id, transports: parseTransports(p.transports) }));
-    }
-    const { rpID } = getWebAuthnConfig(env, request);
-    const options = await generateAuthenticationOptions({ rpID, allowCredentials, userVerification: "preferred" });
-    const flowId = await storeWebAuthnChallenge(env, { userId, type: "login", challenge: options.challenge });
-    return jsonResponse({ flowId, options });
-  }
-
-  if (pathname === "/api/passkeys/login/verify" && method === "POST") {
-    const body = await readJsonBody(request);
-    const { flowId, response } = body;
-    if (!flowId || !response || !response.id) return errorResponse("flowId und response erforderlich.", 400);
-    const challengeRow = await consumeWebAuthnChallenge(env, flowId, "login");
-    if (!challengeRow) return errorResponse("Passkey-Anfrage ist abgelaufen. Bitte erneut starten.", 400);
-    const passkey = await env.DB.prepare("SELECT * FROM passkeys WHERE credential_id = ?").bind(response.id).first();
-    if (!passkey) return errorResponse("Unbekannter Passkey.", 404);
-    if (challengeRow.user_id && challengeRow.user_id !== passkey.user_id) {
-      return errorResponse("Passkey gehört nicht zu diesem Konto.", 403);
-    }
-    const { rpID, origin } = getWebAuthnConfig(env, request);
-    let verification;
-    try {
-      verification = await verifyAuthenticationResponse({
-        response,
-        expectedChallenge: challengeRow.challenge,
-        expectedOrigin: origin,
-        expectedRPID: rpID,
-        credential: {
-          id: passkey.credential_id,
-          publicKey: base64UrlToUint8Array(passkey.public_key),
-          counter: passkey.counter || 0,
-          transports: parseTransports(passkey.transports)
-        },
-        requireUserVerification: false
-      });
-    } catch (e) {
-      return errorResponse(e.message || "Passkey-Anmeldung fehlgeschlagen.", 400);
-    }
-    if (!verification.verified) return errorResponse("Passkey-Anmeldung fehlgeschlagen.", 400);
-    const nowIso = new Date().toISOString();
-    await env.DB.prepare("UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ?")
-      .bind(verification.authenticationInfo.newCounter, nowIso, passkey.id).run();
-    const userRow = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(passkey.user_id).first();
-    const profileRow = await env.DB.prepare("SELECT * FROM profiles WHERE id = ?").bind(passkey.user_id).first();
-    if (!userRow || !profileRow) return errorResponse("Konto nicht gefunden.", 404);
-    const profile = normalizeProfile(profileRow);
-    if (profile.is_disabled && profile.main_number !== "11111111" && profile.main_number !== "00000000") {
-      return errorResponse("Dein Konto ist derzeit deaktiviert.", 403);
-    }
-    const settings = await getSettingsMap(env);
-    if (settings.maintenance_mode && settings.maintenance_mode.enabled && !profile.is_admin) {
-      return errorResponse("Plattform befindet sich derzeit im Wartungsmodus. Anmeldungen sind nur für Administratoren gestattet.", 503);
-    }
-    const accessToken = await signToken(env, { id: userRow.id, username: profile.username });
-    return jsonResponse({
-      user: { id: userRow.id, username: profile.username, main_number: profile.main_number },
-      profile,
-      access_token: accessToken,
-      passkey: true
-    });
+  // ---------- Passkeys (WebAuthn) sind deaktiviert (P0) ----------
+  if (pathname.startsWith("/api/passkeys")) {
+    return errorResponse("Passkeys sind vorübergehend deaktiviert. Bitte nutze Passwort-Anmeldung.", 410);
   }
 
   // ---------- Support-Tickets ----------
@@ -811,72 +713,123 @@ async function handleApi(request, env, ctx, url) {
     if (!auth) return errorResponse("Nicht autorisiert. Gültiges Token erforderlich.", 401);
     if (method === "GET") {
       const res = await env.DB.prepare(
-        "SELECT * FROM support_tickets WHERE user_id = ? OR user_number = ? ORDER BY updated_at DESC"
-      ).bind(auth.user.id, auth.profile.main_number).all();
+        `SELECT id, ticket_ref, category, subject, ciphertext, iv, message, status, ticket_status, created_at, updated_at
+         FROM support_tickets WHERE user_id = ? ORDER BY updated_at DESC`
+      ).bind(auth.user.id).all();
       return jsonResponse((res && res.results) || []);
     }
     if (method === "POST") {
+      const srl = await checkRateLimit(env, `support:${auth.user.id}`, 20, 3600);
+      if (!srl.allowed) return jsonResponse({ error: "Zu viele Support-Anfragen. Bitte später erneut versuchen." }, 429, { "Retry-After": String(srl.retryAfter) });
       const body = await readJsonBody(request);
-      const subject = (body.subject || "").toString().trim().slice(0, 120);
       const category = (body.category || "Allgemein").toString().trim().slice(0, 40);
-      const message = (body.message || "").toString().trim();
-      if (!subject || !message) return errorResponse("Betreff und Nachricht sind erforderlich.", 400);
-      if (message.length > 5000) return errorResponse("Die Nachricht darf maximal 5000 Zeichen lang sein.", 400);
       const ticketId = crypto.randomUUID();
+      const ticketRef = generateTicketRef();
       const nowIso = new Date().toISOString();
-      const ticketMessage = `[${category}] ${subject}\n\n${message}`;
+      let ciphertext = null;
+      let iv = null;
+      let subject = null;
+      let plaintextMessage = null;
+      if (body.encrypted_payload) {
+        let envObj = body.encrypted_payload;
+        if (typeof envObj === "string") { try { envObj = JSON.parse(envObj); } catch (e) { envObj = null; } }
+        if (!envObj || typeof envObj.ivB64 !== "string" || typeof envObj.ciphertextB64 !== "string") {
+          return errorResponse("Ungültige verschlüsselte Ticket-Nutzlast.", 400);
+        }
+        ciphertext = envObj.ciphertextB64;
+        iv = envObj.ivB64;
+        subject = (body.subject || "").toString().trim().slice(0, 120) || null;
+      } else {
+        // Legacy-Fallback nur solange kein Support-Public-Key konfiguriert ist.
+        const subjectLegacy = (body.subject || "").toString().trim().slice(0, 120);
+        const messageLegacy = (body.message || "").toString().trim();
+        if (!subjectLegacy || !messageLegacy) return errorResponse("Verschlüsselte Ticket-Nutzlast oder Betreff/Nachricht erforderlich.", 400);
+        if (messageLegacy.length > 5000) return errorResponse("Die Nachricht darf maximal 5000 Zeichen lang sein.", 400);
+        subject = subjectLegacy;
+        plaintextMessage = `[${category}] ${subjectLegacy}\n\n${messageLegacy}`;
+      }
       await env.DB.prepare(
         `INSERT INTO support_tickets
-          (id, user_id, user_number, message, subject, category, status, ticket_status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'open', 'open', ?, ?)`
-      ).bind(ticketId, auth.user.id, auth.profile.main_number, ticketMessage, subject, category, nowIso, nowIso).run();
-      const ticket = await env.DB.prepare("SELECT * FROM support_tickets WHERE id = ?").bind(ticketId).first();
+          (id, user_id, user_number, message, subject, category, ciphertext, iv, ticket_ref, status, ticket_status, created_at, updated_at)
+         VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, 'open', 'open', ?, ?)`
+      ).bind(ticketId, auth.user.id, plaintextMessage, subject, category, ciphertext, iv, ticketRef, nowIso, nowIso).run();
+      const ticket = await env.DB.prepare(
+        `SELECT id, ticket_ref, category, subject, ciphertext, iv, message, status, ticket_status, created_at, updated_at FROM support_tickets WHERE id = ?`
+      ).bind(ticketId).first();
       return jsonResponse({ success: true, ticket }, 201);
     }
+  }
+
+  // ---------- Eigene TURN/STUN-Credentials (kurzlebig, kein Google) ----------
+  if (pathname === "/api/turn-credentials" && method === "GET") {
+    const auth = await getAuthUser(env, request);
+    if (!auth) return errorResponse("Nicht autorisiert. Gültiges Token erforderlich.", 401);
+    const trl = await checkRateLimit(env, `turn:${auth.user.id}`, 60, 3600);
+    if (!trl.allowed) return jsonResponse({ error: "Zu viele Anfragen." }, 429, { "Retry-After": String(trl.retryAfter) });
+    const iceServers = [];
+    const stunUrls = String(env.STUN_URLS || (env.STUN_URL ? env.STUN_URL : "")).split(",").map((s) => s.trim()).filter(Boolean);
+    if (stunUrls.length) iceServers.push({ urls: stunUrls });
+    if (env.TURN_SECRET) {
+      const ttl = 600;
+      const username = `${Math.floor(Date.now() / 1000) + ttl}:${auth.user.id}`;
+      const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.TURN_SECRET), { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+      const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(username));
+      let bin = "";
+      for (const b of new Uint8Array(sig)) bin += String.fromCharCode(b);
+      const credential = btoa(bin);
+      const turnUrls = String(env.TURN_URLS || "turn:turn.squall.arien-dev.de:3478?transport=udp,turns:turn.squall.arien-dev.de:5349?transport=tcp").split(",").map((s) => s.trim()).filter(Boolean);
+      iceServers.push({ urls: turnUrls, username, credential });
+    }
+    return jsonResponse({ iceServers, ttl: 600, relayRecommended: !!env.TURN_SECRET });
+  }
+
+  // ---------- Kurzlebiges WebSocket-Ticket (60 s, einmalig) ----------
+  if (pathname === "/api/ws-ticket" && method === "POST") {
+    const auth = await getAuthUser(env, request);
+    if (!auth) return errorResponse("Nicht autorisiert. Gültiges Token erforderlich.", 401);
+    const ticket = uint8ArrayToBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+    const expiresAt = new Date(Date.now() + 60 * 1000).toISOString();
+    await env.DB.prepare("INSERT INTO ws_tickets (id, user_id, expires_at) VALUES (?, ?, ?)").bind(ticket, auth.user.id, expiresAt).run();
+    return jsonResponse({ ticket, expires_at: expiresAt });
   }
 
   // ---------- Profile ----------
   if (pathname === "/api/profiles/resolve" && method === "GET") {
     const rawSearch = url.searchParams.get("number") || url.searchParams.get("username") || url.searchParams.get("id");
     if (!rawSearch) return errorResponse("Nummer oder Nutzername erforderlich.", 400);
+    const rrl = await checkRateLimit(env, `resolve:${getClientIp(request)}`, 120, 60);
+    if (!rrl.allowed) return jsonResponse({ error: "Zu viele Anfragen." }, 429, { "Retry-After": String(rrl.retryAfter) });
     const cleanSearch = rawSearch.trim();
     if (cleanSearch === "111111" || cleanSearch === "11111111" || cleanSearch === "000000" || cleanSearch === "00000000" || cleanSearch.toLowerCase() === "support") {
-      const supp = await env.DB.prepare("SELECT public_key, display_name, avatar_url, share_profile, username, bio FROM profiles WHERE main_number = ?").bind("11111111").first();
-      if (supp && supp.public_key && supp.public_key.length > 10) {
-        return jsonResponse({
-          number: "11111111", username: supp.username || "support", public_key: supp.public_key,
-          display_name: supp.display_name || "Offizieller Support", avatar_url: supp.avatar_url || null,
-          bio: supp.bio || "", share_profile: true, isSupport: true, is_disabled: false, isBurner: false
-        });
-      }
+      const supp = await env.DB.prepare("SELECT id, public_key, display_name, avatar_file_id, share_profile, username, bio FROM profiles WHERE main_number = ?").bind("11111111").first();
+      const suppKey = (supp && supp.public_key && supp.public_key.length > 10) ? supp.public_key : (env.SUPPORT_PUBLIC_KEY || null);
       return jsonResponse({
-        number: "11111111", username: "support", public_key: EMPTY_WEB_PUSH_KEY,
-        display_name: "Offizieller Support", avatar_url: null, bio: "", share_profile: true,
-        isSupport: true, is_disabled: false, isBurner: false
+        number: "11111111", username: (supp && supp.username) || "support", public_key: suppKey,
+        display_name: (supp && supp.display_name) || "Offizieller Support",
+        avatar_url: (supp && supp.avatar_file_id) ? `/api/avatars/${supp.id}` : null,
+        bio: (supp && supp.bio) || "", share_profile: true, isSupport: true, is_disabled: false, isBurner: false
       });
     }
     let profile = null;
     if (/^\d{8}$/.test(cleanSearch)) {
-      profile = await env.DB.prepare("SELECT public_key, display_name, avatar_url, share_profile, is_disabled, username, main_number, bio FROM profiles WHERE main_number = ?").bind(cleanSearch).first();
+      profile = await env.DB.prepare("SELECT id, public_key, display_name, avatar_file_id, share_profile, is_disabled, username, main_number, bio FROM profiles WHERE main_number = ?").bind(cleanSearch).first();
     } else {
-      profile = await env.DB.prepare("SELECT public_key, display_name, avatar_url, share_profile, is_disabled, username, main_number, bio FROM profiles WHERE lower(username) = lower(?)").bind(cleanSearch).first();
+      profile = await env.DB.prepare("SELECT id, public_key, display_name, avatar_file_id, share_profile, is_disabled, username, main_number, bio FROM profiles WHERE lower(username) = lower(?)").bind(cleanSearch).first();
     }
     if (profile) {
       const isProfDisabled = !!profile.is_disabled;
-      if (isProfDisabled && profile.main_number !== "11111111" && profile.main_number !== "00000000") {
-        return errorResponse("Dieses Konto ist deaktiviert.", 403);
-      }
+      if (isProfDisabled) return errorResponse("Dieses Konto ist deaktiviert.", 403);
       const isShared = profile.share_profile !== 0 && profile.share_profile !== false;
       return jsonResponse({
         number: profile.main_number, username: profile.username, public_key: profile.public_key,
         display_name: isShared ? profile.display_name || null : null,
-        avatar_url: isShared ? profile.avatar_url || null : null,
+        avatar_url: (isShared && profile.avatar_file_id) ? `/api/avatars/${profile.id}` : null,
         bio: isShared ? (profile.bio || "") : "",
         share_profile: isShared, isBurner: false
       });
     }
     const burner = await env.DB.prepare(
-      `SELECT d.user_id, d.expires_at, p.public_key, p.display_name, p.avatar_url, p.share_profile, p.is_disabled, p.username, p.bio
+      `SELECT d.user_id, d.expires_at, p.id, p.public_key, p.display_name, p.avatar_file_id, p.share_profile, p.is_disabled, p.username, p.bio
        FROM disposable_numbers d JOIN profiles p ON p.id = d.user_id
        WHERE d.burner_number = ? AND d.active = 1`
     ).bind(cleanSearch).first();
@@ -890,7 +843,7 @@ async function handleApi(request, env, ctx, url) {
         return jsonResponse({
           number: cleanSearch, username: burner.username, public_key: burner.public_key,
           display_name: isShared ? burner.display_name || null : null,
-          avatar_url: isShared ? burner.avatar_url || null : null,
+          avatar_url: (isShared && burner.avatar_file_id) ? `/api/avatars/${burner.id}` : null,
           bio: isShared ? (burner.bio || "") : "",
           share_profile: isShared, isBurner: true
         });
@@ -906,7 +859,11 @@ async function handleApi(request, env, ctx, url) {
     const sets = [];
     const values = [];
     if (body.display_name !== undefined) { sets.push("display_name = ?"); values.push(String(body.display_name).slice(0, 60)); }
-    if (body.avatar_url !== undefined) { sets.push("avatar_url = ?"); values.push(String(body.avatar_url).slice(0, 1000)); }
+    if (body.avatar_url !== undefined) {
+      const av = String(body.avatar_url || "").trim();
+      if (av) return errorResponse("Externe Avatar-URLs sind nicht erlaubt. Bitte lade ein Bild über /api/avatar hoch.", 400);
+      sets.push("avatar_url = NULL");
+    }
     if (body.bio !== undefined) { sets.push("bio = ?"); values.push(String(body.bio).slice(0, 160)); }
     if (body.share_profile !== undefined) { sets.push("share_profile = ?"); values.push(body.share_profile ? 1 : 0); }
     if (body.read_receipts_enabled !== undefined) { sets.push("read_receipts_enabled = ?"); values.push(body.read_receipts_enabled ? 1 : 0); }
@@ -918,6 +875,45 @@ async function handleApi(request, env, ctx, url) {
     }
     const updated = await env.DB.prepare("SELECT * FROM profiles WHERE id = ?").bind(auth.user.id).first();
     return jsonResponse([normalizeProfile(updated)]);
+  }
+
+  // ---------- Avatar-Upload (privat in R2, kein externer Abruf) ----------
+  if (pathname === "/api/avatar" && method === "POST") {
+    const auth = await getAuthUser(env, request);
+    if (!auth) return errorResponse("Nicht autorisiert. Gültiges Token erforderlich.", 401);
+    if (!env.FILES) return errorResponse('R2-Bucket-Bindung "FILES" fehlt.', 500);
+    const contentType = (request.headers.get("Content-Type") || "").toLowerCase();
+    if (!contentType.startsWith("image/")) return errorResponse("Nur Bilddateien erlaubt.", 400);
+    const buf = await request.arrayBuffer();
+    if (!buf || buf.byteLength === 0) return errorResponse("Keine Bilddaten empfangen.", 400);
+    if (buf.byteLength > 512 * 1024) return errorResponse("Profilbild ist zu groß (max. 512 KB).", 413);
+    const old = await env.DB.prepare("SELECT avatar_file_id FROM profiles WHERE id = ?").bind(auth.user.id).first();
+    const fileId = `avatars/${auth.user.id}/${crypto.randomUUID()}.bin`;
+    await env.FILES.put(fileId, buf, { httpMetadata: { contentType: "application/octet-stream" } });
+    await env.DB.prepare("UPDATE profiles SET avatar_file_id = ?, avatar_url = NULL WHERE id = ?").bind(fileId, auth.user.id).run();
+    if (old && old.avatar_file_id) { try { await env.FILES.delete(old.avatar_file_id); } catch (e) {} }
+    return jsonResponse({ success: true, avatar_url: `/api/avatars/${auth.user.id}` });
+  }
+
+  const avatarMatch = pathname.match(/^\/api\/avatars\/([^/]+)$/);
+  if (avatarMatch && method === "GET") {
+    const auth = await getAuthUser(env, request);
+    if (!auth) return errorResponse("Nicht autorisiert. Gültiges Token erforderlich.", 401);
+    if (!env.FILES) return errorResponse('R2-Bucket-Bindung "FILES" fehlt.', 500);
+    const targetId = decodeURIComponent(avatarMatch[1]);
+    const row = await env.DB.prepare("SELECT avatar_file_id, share_profile, is_disabled FROM profiles WHERE id = ?").bind(targetId).first();
+    if (!row || !row.avatar_file_id || row.is_disabled) return errorResponse("Avatar nicht gefunden.", 404);
+    if (!row.share_profile && auth.user.id !== targetId) return errorResponse("Avatar nicht freigegeben.", 403);
+    const object = await env.FILES.get(row.avatar_file_id);
+    if (!object) return errorResponse("Avatar nicht gefunden.", 404);
+    return new Response(object.body, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Cache-Control": "private, max-age=300",
+        "Vary": "Authorization"
+      }
+    });
   }
 
   // ---------- Link-Vorschau (OG-Metadaten) ----------
@@ -1273,13 +1269,22 @@ async function handleApi(request, env, ctx, url) {
     const auth = await getAuthUser(env, request);
     if (!auth) return errorResponse("Nicht autorisiert. Gültiges Token erforderlich.", 401);
     if (!env.FILES) return errorResponse('R2-Bucket-Bindung "FILES" fehlt.', 500);
+    const upLimit = await checkRateLimit(env, `upload:${auth.user.id}`, 100, 86400);
+    if (!upLimit.allowed) return jsonResponse({ error: "Upload-Limit erreicht. Bitte später erneut versuchen." }, 429, { "Retry-After": String(upLimit.retryAfter) });
     const blobBuffer = await request.arrayBuffer();
     if (!blobBuffer || blobBuffer.byteLength === 0) return errorResponse("Keine Datei-Daten empfangen.", 400);
     if (blobBuffer.byteLength > 25 * 1024 * 1024) return errorResponse("Datei ist zu groß (max. 25 MB).", 413);
     const folderParam = url.searchParams.get("folder") || url.searchParams.get("type");
     const folder = folderParam === "audios" || folderParam === "voice" ? "audios" : "files";
+    const roomId = url.searchParams.get("room_id") || null;
+    if (roomId) {
+      const parts = await getRoomParticipants(env, roomId);
+      if (!parts.includes(auth.user.id)) return errorResponse("Kein Zugriff auf diesen Raum.", 403);
+    }
     const filePath = `${folder}/${crypto.randomUUID()}.bin`;
     await env.FILES.put(filePath, blobBuffer, { httpMetadata: { contentType: "application/octet-stream" } });
+    await env.DB.prepare("INSERT INTO file_ownership (file_id, room_id, sender_id, created_at) VALUES (?, ?, ?, ?)")
+      .bind(filePath, roomId, auth.user.id, new Date().toISOString()).run();
     return jsonResponse({ file_url: `/api/files/${filePath}`, file_id: filePath });
   }
 
@@ -1293,22 +1298,33 @@ async function handleApi(request, env, ctx, url) {
     if (!/^(files|audios)\/[A-Za-z0-9-]+\.bin$/.test(cleanPath)) {
       return errorResponse("Ungültige Datei-ID.", 400);
     }
+    const allowed = await canAccessFile(env, auth, cleanPath);
+    if (!allowed) return errorResponse("Keine Berechtigung für diese Datei.", 403);
     if (env.FILES) await env.FILES.delete(cleanPath);
+    await env.DB.prepare("DELETE FROM file_ownership WHERE file_id = ?").bind(cleanPath).run();
     return jsonResponse({ success: true, message: "Datei dauerhaft aus Storage gelöscht (burned)." });
   }
 
   if (pathname.startsWith("/api/files/") && method === "GET") {
+    const auth = await getAuthUser(env, request);
+    if (!auth) return errorResponse("Nicht autorisiert. Gültiges Token erforderlich.", 401);
     if (!env.FILES) return errorResponse('R2-Bucket-Bindung "FILES" fehlt.', 500);
     const fileId = decodeURIComponent(pathname.replace("/api/files/", ""));
-    if (!fileId) return errorResponse("Datei-ID erforderlich.", 400);
+    if (!fileId || !/^(files|audios|avatars)\/[A-Za-z0-9/_-]+\.bin$/.test(fileId)) {
+      return errorResponse("Datei-ID erforderlich.", 400);
+    }
+    if (!fileId.startsWith("avatars/")) {
+      const allowed = await canAccessFile(env, auth, fileId);
+      if (!allowed) return errorResponse("Keine Berechtigung für diese Datei.", 403);
+    }
     const object = await env.FILES.get(fileId);
     if (!object) return errorResponse("Datei nicht gefunden oder bereits gelöscht (burned).", 404);
     return new Response(object.body, {
       status: 200,
       headers: {
         "Content-Type": "application/octet-stream",
-        "Access-Control-Allow-Origin": "*",
-        "Cache-Control": "no-store, no-cache, must-revalidate, private"
+        "Cache-Control": "no-store, no-cache, must-revalidate, private",
+        Vary: "Authorization"
       }
     });
   }
@@ -1410,25 +1426,33 @@ export default {
     if (!url.pathname.startsWith("/api/")) {
       return env.ASSETS ? env.ASSETS.fetch(request) : new Response("Not found", { status: 404 });
     }
+    const cors = corsHeadersForRequest(request, env);
     if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
+      return new Response(null, { status: 204, headers: { ...CORS_HEADERS, ...cors } });
     }
     if (!env.DB) {
-      return errorResponse('D1-Datenbankbindung "DB" fehlt in der Wrangler-Konfiguration.', 500);
+      return errorResponse('D1-Datenbankbindung "DB" fehlt in der Wrangler-Konfiguration.', 500, cors);
     }
     try {
-      return await handleApi(request, env, ctx, url);
+      const res = await handleApi(request, env, ctx, url);
+      const headers = new Headers(res.headers);
+      for (const [k, v] of Object.entries(cors)) headers.set(k, v);
+      return new Response(res.body, { status: res.status, headers });
     } catch (err) {
       const status = err && Number.isInteger(err.status) ? err.status : 500;
-      return errorResponse((err && err.message) || "Serverfehler im Cloudflare Worker.", status);
+      return jsonResponse({ error: (err && err.message) || "Serverfehler im Cloudflare Worker." }, status, cors);
     }
   },
 
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(
-      purgeExpiredMessages(env).catch((err) => {
+    ctx.waitUntil((async () => {
+      try { await ensureLegacyRoomsMigrated(env); } catch (err) { console.error("room migration error:", err); }
+      try {
+        const result = await purgeExpiredMessages(env);
+        console.log("scheduled purge:", JSON.stringify(result));
+      } catch (err) {
         console.error("scheduled purge error:", err);
-      })
-    );
+      }
+    })());
   }
 };

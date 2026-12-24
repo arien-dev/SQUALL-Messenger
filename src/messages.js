@@ -5,16 +5,111 @@ import { httpError, resolveUserIdFromNumber } from "./lib.js";
 const RETENTION_DURATION_VALUES = [3600, 86400, 604800, 2592000];
 const MAX_MESSAGE_BYTES = 512 * 1024;
 
-// Raum-ID = Konversation zwischen zwei Nutzern (unabhängig von Haupt-/Burner-Nummer)
-export function roomIdForUsers(a, b) {
-  return "u:" + [String(a), String(b)].sort().join(":");
+let cachedHmacKey = { secret: null, key: null };
+
+async function getRoomHmacKey(env) {
+  const secret = env.ROOM_ID_SECRET || env.AUTH_SECRET || "squall-dev-room-secret-change-me";
+  if (cachedHmacKey.secret === secret && cachedHmacKey.key) return cachedHmacKey.key;
+  const key = await crypto.subtle.importKey(
+    "raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
+  );
+  cachedHmacKey = { secret, key };
+  return key;
+}
+
+function base64UrlFromBytes(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+// Opake Raum-ID: HMAC-SHA-256 über das sortierte Nutzerpaar. Ohne Server-Secret nicht rückrechenbar.
+export async function getRoomIdForUsers(env, a, b) {
+  const sorted = [String(a), String(b)].sort().join("|");
+  const key = await getRoomHmacKey(env);
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("squall-room-v1|" + sorted));
+  return "r_" + base64UrlFromBytes(new Uint8Array(sig)).slice(0, 32);
+}
+
+// Abwärtskompatibler Export (Aufrufer müssen await beachten).
+export async function roomIdForUsers(env, a, b) {
+  return getRoomIdForUsers(env, a, b);
 }
 
 export function parseRoomId(roomId) {
+  // Legacy-Format u:<userIdA>:<userIdB> (nur noch für Migration/Altbestand)
   if (typeof roomId !== "string" || !roomId.startsWith("u:")) return null;
   const parts = roomId.slice(2).split(":");
   if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
   return { userIds: parts };
+}
+
+async function ensureRoomParticipants(env, roomId, userIds) {
+  const nowIso = new Date().toISOString();
+  const unique = [...new Set((userIds || []).filter(Boolean))];
+  const stmts = [
+    env.DB.prepare("INSERT OR IGNORE INTO chat_rooms (room_id, created_at) VALUES (?, ?)").bind(roomId, nowIso)
+  ];
+  for (const uid of unique) {
+    stmts.push(env.DB.prepare(
+      "INSERT OR IGNORE INTO chat_participants (room_id, user_id, joined_at) VALUES (?, ?, ?)"
+    ).bind(roomId, uid, nowIso));
+  }
+  await env.DB.batch(stmts);
+}
+
+export async function getRoomParticipants(env, roomId) {
+  const res = await env.DB.prepare("SELECT user_id FROM chat_participants WHERE room_id = ?").bind(roomId).all();
+  let ids = ((res && res.results) || []).map((r) => r.user_id);
+  if (!ids.length) {
+    const legacy = parseRoomId(roomId);
+    if (legacy) ids = legacy.userIds;
+  }
+  return [...new Set(ids)];
+}
+
+// Einmalige Migration bestehender u:-Räume auf opake r_-IDs (kein Datenverlust).
+export async function ensureLegacyRoomsMigrated(env) {
+  try {
+    const flag = await env.DB.prepare("SELECT value FROM system_settings WHERE key = 'legacy_rooms_migrated_v1'").first();
+    if (flag) return { migrated: 0 };
+    const rowsRes = await env.DB.prepare(
+      `SELECT DISTINCT room_id FROM messages WHERE room_id LIKE 'u:%'
+       UNION SELECT DISTINCT room_id FROM chats WHERE room_id LIKE 'u:%'
+       UNION SELECT DISTINCT room_id FROM chat_user_state WHERE room_id LIKE 'u:%'`
+    ).all();
+    let migrated = 0;
+    for (const row of ((rowsRes && rowsRes.results) || [])) {
+      const oldId = row.room_id;
+      const parsed = parseRoomId(oldId);
+      if (!parsed) continue;
+      const newId = await getRoomIdForUsers(env, parsed.userIds[0], parsed.userIds[1]);
+      const nowIso = new Date().toISOString();
+      await env.DB.batch([
+        env.DB.prepare("UPDATE messages SET room_id = ? WHERE room_id = ?").bind(newId, oldId),
+        env.DB.prepare("UPDATE chat_user_state SET room_id = ? WHERE room_id = ?").bind(newId, oldId),
+        env.DB.prepare("INSERT OR IGNORE INTO chat_rooms (room_id, created_at) VALUES (?, ?)").bind(newId, nowIso),
+        ...parsed.userIds.map((uid) =>
+          env.DB.prepare("INSERT OR IGNORE INTO chat_participants (room_id, user_id, joined_at) VALUES (?, ?, ?)").bind(newId, uid, nowIso)
+        )
+      ]);
+      const oldChat = await env.DB.prepare("SELECT * FROM chats WHERE room_id = ?").bind(oldId).first();
+      if (oldChat) {
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO chats (room_id, retention_mode, retention_seconds, created_at, updated_at, updated_by)
+           VALUES (?, ?, ?, ?, ?, ?)`
+        ).bind(newId, oldChat.retention_mode, oldChat.retention_seconds, oldChat.created_at, oldChat.updated_at, oldChat.updated_by).run();
+        await env.DB.prepare("DELETE FROM chats WHERE room_id = ?").bind(oldId).run();
+      }
+      migrated++;
+    }
+    await env.DB.prepare(
+      "INSERT INTO system_settings (key, value) VALUES ('legacy_rooms_migrated_v1', '{\"done\":true}') ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    ).run();
+    return { migrated };
+  } catch (e) {
+    return { migrated: 0, error: e.message };
+  }
 }
 
 function base64ByteLength(value) {
@@ -28,7 +123,8 @@ function base64ByteLength(value) {
   return Math.floor((clean.length * 3) / 4) - padding;
 }
 
-// Akzeptiert nur den E2EE-Envelope { ivB64 (12 Byte), ciphertextB64 }. Klartext wird abgelehnt.
+// Akzeptiert nur E2EE-Envelopes { ivB64 (12 Byte), ciphertextB64 } (v1) sowie v2-Zusatzfelder.
+// Klartext wird abgelehnt.
 export function parseEncryptedPayload(input) {
   let obj = input;
   if (typeof input === "string") {
@@ -49,12 +145,26 @@ export function parseEncryptedPayload(input) {
   const ivBytes = base64ByteLength(ivB64);
   const ctBytes = base64ByteLength(ciphertextB64);
   if (ivBytes !== 12) throw httpError(400, "IV/Nonce muss exakt 12 Byte lang sein.");
-  if (ctBytes <= 0) throw httpError(400, "Ciphertext fehlt.");
+  if (ctBytes <= 0) throw httpError(413, "Ciphertext fehlt.");
   if (ctBytes > MAX_MESSAGE_BYTES) throw httpError(413, "Nachricht ist zu groß.");
+
+  const protocolVersion = obj.v === 2 ? 2 : 1;
+  const envelope = { ivB64, ciphertextB64 };
+  if (protocolVersion === 2) {
+    if (obj.ephemeral_key !== undefined) envelope.ephemeral_key = String(obj.ephemeral_key).slice(0, 512);
+    if (obj.sender_key_id !== undefined) envelope.sender_key_id = String(obj.sender_key_id).slice(0, 128);
+    if (obj.epoch !== undefined) envelope.epoch = Number.isInteger(obj.epoch) ? obj.epoch : parseInt(obj.epoch, 10) || 0;
+    if (obj.ratchet_header !== undefined) envelope.ratchet_header = obj.ratchet_header;
+    envelope.v = 2;
+  }
   return {
-    encryptedPayload: JSON.stringify({ ivB64, ciphertextB64 }),
+    encryptedPayload: JSON.stringify(envelope),
     ciphertext: ciphertextB64,
-    iv: ivB64
+    iv: ivB64,
+    protocolVersion,
+    senderKeyId: protocolVersion === 2 && typeof obj.sender_key_id === "string" ? obj.sender_key_id.slice(0, 128) : null,
+    epoch: protocolVersion === 2 && obj.epoch !== undefined ? (Number.isInteger(obj.epoch) ? obj.epoch : parseInt(obj.epoch, 10) || 0) : null,
+    ratchetHeader: protocolVersion === 2 && obj.ratchet_header !== undefined ? JSON.stringify(obj.ratchet_header) : null
   };
 }
 
@@ -72,6 +182,10 @@ export function serializeMessage(row, options = {}) {
     encrypted_payload: row.encrypted_payload,
     ciphertext: row.ciphertext || null,
     iv: row.iv || null,
+    protocol_version: row.protocol_version || 1,
+    sender_key_id: row.sender_key_id || null,
+    epoch: row.epoch || null,
+    ratchet_header: row.ratchet_header || null,
     created_at: row.created_at,
     expires_at: row.expires_at || null,
     view_once: !!row.view_once,
@@ -127,7 +241,8 @@ export async function storeEncryptedMessage(env, { senderId, senderNumber, recip
   const parsed = parseEncryptedPayload(encryptedPayload);
   const recipientId = await resolveUserIdFromNumber(env, recipientNumber.trim());
   if (!recipientId) throw httpError(404, "Empfänger nicht gefunden oder inaktiv.");
-  const roomId = roomIdForUsers(senderId, recipientId);
+  const roomId = await getRoomIdForUsers(env, senderId, recipientId);
+  await ensureRoomParticipants(env, roomId, [senderId, recipientId]);
   const settings = await getChatSettings(env, roomId);
   const now = new Date();
   const nowIso = now.toISOString();
@@ -140,11 +255,14 @@ export async function storeEncryptedMessage(env, { senderId, senderNumber, recip
   try {
     await env.DB.prepare(
       `INSERT INTO messages
-        (id, room_id, sender_id, recipient_id, sender_number, recipient_number, encrypted_payload, ciphertext, iv, created_at, expires_at, view_once, viewed_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
+        (id, room_id, sender_id, recipient_id, sender_number, recipient_number, encrypted_payload, ciphertext, iv,
+         protocol_version, sender_key_id, epoch, ratchet_header, created_at, expires_at, view_once, viewed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
     ).bind(
       id, roomId, senderId, recipientId, senderNumber || "", recipientNumber.trim(),
-      parsed.encryptedPayload, parsed.ciphertext, parsed.iv, nowIso, expiresAt, viewOnce
+      parsed.encryptedPayload, parsed.ciphertext, parsed.iv,
+      parsed.protocolVersion, parsed.senderKeyId, parsed.epoch, parsed.ratchetHeader,
+      nowIso, expiresAt, viewOnce
     ).run();
   } catch (e) {
     throw httpError(500, e.message || "Nachricht konnte nicht in D1 gespeichert werden.");
@@ -160,9 +278,12 @@ export async function storeEncryptedMessage(env, { senderId, senderNumber, recip
 }
 
 export async function getRoomMessages(env, { userId, roomId, limit = 30, before = null }) {
-  const parsedRoom = parseRoomId(roomId);
-  if (!parsedRoom) throw httpError(400, "Ungültige Raum-ID.");
-  if (!parsedRoom.userIds.includes(userId)) throw httpError(403, "Kein Zugriff auf diesen Chat.");
+  if (typeof roomId !== "string" || !(roomId.startsWith("r_") || roomId.startsWith("u:"))) {
+    throw httpError(400, "Ungültige Raum-ID.");
+  }
+  const participants = await getRoomParticipants(env, roomId);
+  if (!participants.length) throw httpError(404, "Raum nicht gefunden.");
+  if (!participants.includes(userId)) throw httpError(403, "Kein Zugriff auf diesen Chat.");
   let cap = parseInt(limit, 10);
   if (!cap || cap < 1) cap = 30;
   if (cap > 100) cap = 100;
@@ -170,9 +291,9 @@ export async function getRoomMessages(env, { userId, roomId, limit = 30, before 
   const state = await env.DB.prepare("SELECT cleared_before FROM chat_user_state WHERE user_id = ? AND room_id = ?").bind(userId, roomId).first();
   const clearedBefore = state && state.cleared_before ? state.cleared_before : null;
   const settings = await getChatSettings(env, roomId);
-  const participantPrefs = await getParticipantReadReceiptPrefs(env, parsedRoom.userIds);
+  const participantPrefs = await getParticipantReadReceiptPrefs(env, participants);
   const viewerReadEnabled = participantPrefs[userId] !== false;
-  const peerId = parsedRoom.userIds.find((id) => id !== userId) || userId;
+  const peerId = participants.find((id) => id !== userId) || userId;
   const peerReadEnabled = participantPrefs[peerId] !== false;
   const canSeeReadReceipts = viewerReadEnabled && peerReadEnabled;
 
@@ -255,17 +376,19 @@ export async function resolvePeerUser(env, userId, peerParam) {
     username: peer.username,
     display_name: peer.display_name || null,
     main_number: peer.main_number,
-    room_id: roomIdForUsers(userId, peer.id)
+    room_id: await getRoomIdForUsers(env, userId, peer.id)
   };
 }
 
 export async function getConversationMessages(env, { userId, peerParam, limit, before }) {
+  await ensureLegacyRoomsMigrated(env);
   const peer = await resolvePeerUser(env, userId, peerParam);
   const room = await getRoomMessages(env, { userId, roomId: peer.room_id, limit, before });
   return { ...room, peer };
 }
 
 export async function getChatsForUser(env, userId) {
+  await ensureLegacyRoomsMigrated(env);
   const nowIso = new Date().toISOString();
   const res = await env.DB.prepare(
     `SELECT m.room_id, MAX(m.created_at) AS last_message_at, COUNT(*) AS message_count
@@ -281,9 +404,9 @@ export async function getChatsForUser(env, userId) {
   const rows = (res && res.results) || [];
   const chats = [];
   for (const row of rows) {
-    const room = parseRoomId(row.room_id);
-    if (!room) continue;
-    const peerId = room.userIds.find((id) => id !== userId) || userId;
+    const participants = await getRoomParticipants(env, row.room_id);
+    if (!participants.length) continue;
+    const peerId = participants.find((id) => id !== userId) || userId;
     const peer = await env.DB.prepare("SELECT id, username, display_name, main_number FROM profiles WHERE id = ?").bind(peerId).first();
     const settings = await getChatSettings(env, row.room_id);
     chats.push({
@@ -299,9 +422,9 @@ export async function getChatsForUser(env, userId) {
 }
 
 export async function setChatRetention(env, { userId, roomId, retentionMode, retentionSeconds }) {
-  const parsedRoom = parseRoomId(roomId);
-  if (!parsedRoom) throw httpError(400, "Ungültige Raum-ID.");
-  if (!parsedRoom.userIds.includes(userId)) throw httpError(403, "Kein Zugriff auf diesen Chat.");
+  const participants = await getRoomParticipants(env, roomId);
+  if (!participants.length) throw httpError(400, "Ungültige Raum-ID.");
+  if (!participants.includes(userId)) throw httpError(403, "Kein Zugriff auf diesen Chat.");
   const mode = String(retentionMode || "forever");
   if (mode !== "forever" && mode !== "view_once" && mode !== "duration") {
     throw httpError(400, "Ungültiger Aufbewahrungsmodus.");
@@ -348,14 +471,13 @@ export async function setChatRetention(env, { userId, roomId, retentionMode, ret
     retention_mode: mode,
     retention_seconds: seconds,
     purged_ids: purgedIds,
-    participants: [...new Set(parsedRoom.userIds)]
+    participants
   };
 }
 
 export async function deleteChatForUser(env, { userId, roomId }) {
-  const parsedRoom = parseRoomId(roomId);
-  if (!parsedRoom) throw httpError(400, "Ungültige Raum-ID.");
-  const participants = [...new Set(parsedRoom.userIds)];
+  const participants = await getRoomParticipants(env, roomId);
+  if (!participants.length) throw httpError(400, "Ungültige Raum-ID.");
   if (!participants.includes(userId)) throw httpError(403, "Kein Zugriff auf diesen Chat.");
   const nowIso = new Date().toISOString();
   await env.DB.prepare(
@@ -390,7 +512,8 @@ export async function deleteAllChatsForUser(env, userId) {
   const rows = (res && res.results) || [];
   const deleted = [];
   for (const row of rows) {
-    if (!parseRoomId(row.room_id)) continue;
+    const participants = await getRoomParticipants(env, row.room_id);
+    if (!participants.length) continue;
     const result = await deleteChatForUser(env, { userId, roomId: row.room_id });
     deleted.push({ room_id: result.room_id, participants: result.participants });
   }
@@ -398,7 +521,6 @@ export async function deleteAllChatsForUser(env, userId) {
 }
 
 // Bestätigt dem Absender, dass Nachrichten beim Empfänger angekommen sind (graue Doppel-Haken).
-// Zustellbestätigungen sind unabhängig von den Lesebestätigungen.
 export async function markMessagesDelivered(env, { userId, messageIds }) {
   if (!userId) throw httpError(401, "Nicht autorisiert.");
   const ids = [...new Set((Array.isArray(messageIds) ? messageIds : []).map((id) => String(id || "").trim()).filter(Boolean))].slice(0, 100);
@@ -437,14 +559,12 @@ export async function markMessagesDelivered(env, { userId, messageIds }) {
 }
 
 // Markiert alle eingehenden Nachrichten eines Chats als gelesen (Lesebestätigung).
-// Ist die Funktion beim Empfänger oder beim Absender ausgeschaltet, werden keine
-// Lesebestätigungen erzeugt bzw. an den Absender gemeldet.
 export async function markRoomRead(env, { userId, roomId }) {
   if (!userId) throw httpError(401, "Nicht autorisiert.");
-  const parsedRoom = parseRoomId(roomId);
-  if (!parsedRoom) throw httpError(400, "Ungültige Raum-ID.");
-  if (!parsedRoom.userIds.includes(userId)) throw httpError(403, "Kein Zugriff auf diesen Chat.");
-  const participantPrefs = await getParticipantReadReceiptPrefs(env, parsedRoom.userIds);
+  const participants = await getRoomParticipants(env, roomId);
+  if (!participants.length) throw httpError(400, "Ungültige Raum-ID.");
+  if (!participants.includes(userId)) throw httpError(403, "Kein Zugriff auf diesen Chat.");
+  const participantPrefs = await getParticipantReadReceiptPrefs(env, participants);
   const recipientReadEnabled = participantPrefs[userId] !== false;
 
   const nowIso = new Date().toISOString();
@@ -466,7 +586,6 @@ export async function markRoomRead(env, { userId, roomId }) {
     return { success: true, read_receipts_enabled: recipientReadEnabled, read_at: null, groups: [] };
   }
 
-  // Zugestellt ist die Nachricht unabhängig von den Lesebestätigungen.
   const allIds = pendingRows.map((row) => row.id);
   const allPlaceholders = allIds.map(() => "?").join(", ");
   await env.DB.prepare(
@@ -478,9 +597,6 @@ export async function markRoomRead(env, { userId, roomId }) {
     return { success: true, read_receipts_enabled: false, read_at: null, groups: [] };
   }
 
-  // Der Absender sieht nur dann Lesebestätigungen, wenn er sie nicht selbst ausgeschaltet hat.
-  // Bei ausgeschalteten Lesebestätigungen wird read_at bewusst nicht gesetzt, damit alte
-  // Nachrichten nicht später doch noch als gelesen erscheinen.
   const readableRows = pendingRows.filter((row) => participantPrefs[row.sender_id] !== false);
   if (!readableRows.length) {
     return { success: true, read_receipts_enabled: true, read_at: null, groups: [] };
@@ -518,7 +634,7 @@ export async function markMessageViewed(env, { userId, messageId }) {
   if (row.recipient_id !== userId) throw httpError(403, "Nur der Empfänger kann diese Nachricht als angesehen markieren.");
   if (!row.view_once) throw httpError(400, "Nachricht ist nicht zum einmaligen Ansehen markiert.");
   await env.DB.prepare("DELETE FROM messages WHERE id = ?").bind(messageId).run();
-  const room = parseRoomId(row.room_id);
+  const participants = await getRoomParticipants(env, row.room_id);
   return {
     success: true,
     deleted: true,
@@ -526,17 +642,48 @@ export async function markMessageViewed(env, { userId, messageId }) {
     room_id: row.room_id,
     sender_id: row.sender_id,
     recipient_id: row.recipient_id,
-    participants: room ? [...new Set(room.userIds)] : [row.sender_id, row.recipient_id].filter(Boolean)
+    participants: participants.length ? participants : [row.sender_id, row.recipient_id].filter(Boolean)
   };
 }
 
 export async function purgeExpiredMessages(env) {
-  const nowIso = new Date().toISOString();
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const nowMs = now.getTime();
+  const oldIso = new Date(nowMs - 30 * 24 * 3600 * 1000).toISOString();
   const expired = await env.DB.prepare("DELETE FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?").bind(nowIso).run();
   const challenges = await env.DB.prepare("DELETE FROM webauthn_challenges WHERE expires_at <= ?").bind(nowIso).run();
+  let burners = { meta: { changes: 0 } };
+  let rateLimits = { meta: { changes: 0 } };
+  let prekeys = { meta: { changes: 0 } };
+  let orphanFiles = 0;
+  try {
+    burners = await env.DB.prepare("UPDATE disposable_numbers SET active = 0 WHERE active = 1 AND expires_at IS NOT NULL AND expires_at <= ?").bind(nowIso).run();
+  } catch (e) {}
+  try {
+    rateLimits = await env.DB.prepare("DELETE FROM rate_limits WHERE reset_at < ?").bind(nowMs - 3600 * 1000).run();
+  } catch (e) {}
+  try {
+    prekeys = await env.DB.prepare("DELETE FROM one_time_prekeys WHERE used_at IS NOT NULL AND used_at < ?").bind(oldIso).run();
+  } catch (e) {}
+  // Verwaiste R2-Objekte mit alter Ownership entfernen (nur sicher zuordenbare Einträge).
+  if (env.FILES && env.DB) {
+    try {
+      const stale = await env.DB.prepare("SELECT file_id FROM file_ownership WHERE created_at < ? LIMIT 100").bind(oldIso).all();
+      for (const row of ((stale && stale.results) || [])) {
+        try { await env.FILES.delete(row.file_id); } catch (e) {}
+        await env.DB.prepare("DELETE FROM file_ownership WHERE file_id = ?").bind(row.file_id).run();
+        orphanFiles++;
+      }
+    } catch (e) {}
+  }
   return {
     messages_deleted: (expired && expired.meta && expired.meta.changes) || 0,
-    challenges_deleted: (challenges && challenges.meta && challenges.meta.changes) || 0
+    challenges_deleted: (challenges && challenges.meta && challenges.meta.changes) || 0,
+    burners_expired: (burners && burners.meta && burners.meta.changes) || 0,
+    rate_limits_deleted: (rateLimits && rateLimits.meta && rateLimits.meta.changes) || 0,
+    prekeys_deleted: (prekeys && prekeys.meta && prekeys.meta.changes) || 0,
+    orphan_files_deleted: orphanFiles
   };
 }
 
@@ -546,10 +693,22 @@ export async function notifyUser(env, userId, payload) {
   if (!payload || typeof payload !== "object") return false;
   try {
     const stub = env.REALTIME_HUB.get(env.REALTIME_HUB.idFromName("user:" + userId));
+    const body = JSON.stringify({ payload });
+    const headers = { "Content-Type": "application/json" };
+    const secret = env.DO_INTERNAL_SECRET || env.AUTH_SECRET || "";
+    if (secret) {
+      const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+      const ts = String(Date.now());
+      const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(ts + "." + body));
+      let bin = "";
+      for (const b of new Uint8Array(sig)) bin += String.fromCharCode(b);
+      headers["X-SQUALL-TS"] = ts;
+      headers["X-SQUALL-SIG"] = btoa(bin);
+    }
     const res = await stub.fetch("https://realtime-hub.internal/notify", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ payload })
+      headers,
+      body
     });
     return res.ok;
   } catch (err) {

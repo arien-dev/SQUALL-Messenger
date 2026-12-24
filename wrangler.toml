@@ -14,6 +14,16 @@ not_found_handling = "single-page-application"
 
 [vars]
 VAPID_SUBJECT = "mailto:admin@squall.internal"
+# Nicht-geheime Konfiguration (Secrets per `wrangler secret put` setzen):
+#   AUTH_SECRET, ROOM_ID_SECRET, DO_INTERNAL_SECRET, TURN_SECRET, SUPPORT_PUBLIC_KEY
+#   VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, FIREBASE_SERVICE_ACCOUNT
+# ALLOWED_ORIGINS: kommagetrennte Liste erlaubter Browser-Origins (leer = same-origin only)
+ALLOWED_ORIGINS = ""
+# Eigene STUN/TURN-Endpunkte (leer = keine externen Server, nur direkte Verbindungen)
+STUN_URLS = ""
+TURN_URLS = ""
+# Optionaler Support-Public-Key (Base64/SPKI) für E2EE-Support-Tickets; Fallback: Profil 11111111
+SUPPORT_PUBLIC_KEY = ""
 
 # D1-Datenbank für alle verschlüsselten Nachrichten, Nutzer, Chats & Retention-Einstellungen
 [[d1_databases]]
