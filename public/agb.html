@@ -8,10 +8,10 @@
   <link rel="stylesheet" href="/style.css">
   <style>
     .legal-container {
-      max-width: 800px;
+      max-width: 820px;
       margin: 40px auto;
       padding: 32px;
-      line-height: 1.6;
+      line-height: 1.65;
     }
     .legal-header {
       margin-bottom: 24px;
@@ -32,10 +32,23 @@
       color: var(--accent-cyan);
       margin-bottom: 12px;
     }
-    .legal-section p, .legal-section li {
+    .legal-section h3 {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text-bright);
+      margin: 12px 0 6px;
+    }
+    .legal-section p, .legal-section address, .legal-section li {
       color: var(--text-secondary);
       font-size: 14px;
       margin-bottom: 8px;
+    }
+    .legal-section ul, .legal-section ol {
+      padding-left: 20px;
+      margin-bottom: 10px;
+    }
+    .legal-section a {
+      color: var(--accent-cyan);
     }
     .back-link {
       display: inline-flex;
@@ -46,6 +59,16 @@
       font-weight: 600;
       margin-bottom: 20px;
     }
+    .legal-nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      margin-top: 28px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border-glass);
+      font-size: 13px;
+    }
+    .legal-nav a { color: var(--accent-cyan); text-decoration: none; }
   </style>
 </head>
 <body>
@@ -59,22 +82,100 @@
 
     <div class="legal-header">
       <h1>Nutzungsbedingungen (AGB)</h1>
-      <p style="color: var(--text-muted); font-size: 13px;">Nutzungsregeln & Haftungsausschluss für den SQUALL Messenger</p>
+      <p style="color: var(--text-muted); font-size: 13px;">Nutzungsregeln, Pflichten &amp; Haftungsausschluss für den SQUALL Messenger</p>
     </div>
 
     <div class="legal-section">
-      <h2>1. Geltungsbereich & Leistungsgegenstand</h2>
-      <p>SQUALL stellt einen ende-zu-ende verschlüsselten Messenger-Dienst zur Verfügung. Die Nutzung setzt das Einverständnis mit diesen Nutzungsbedingungen voraus.</p>
+      <h2>1. Geltungsbereich und Vertragspartner</h2>
+      <p>Diese Nutzungsbedingungen gelten für die Nutzung des Messengers SQUALL, der zugehörigen Web-App, der Android- und Linux-Clients sowie der begleitenden Webseiten (zusammen „Dienst“). Anbieter ist das SQUALL Security Communications Project, Arien Tschemeris, Ludwig-Herr-Straße 9, 70806 Kornwestheim, Deutschland („wir“, „Betreiber“).</p>
+      <p>Mit der Registrierung oder Nutzung des Dienstes stimmen Sie diesen Bedingungen zu. Abweichende Bedingungen gelten nicht, es sei denn, wir stimmen ihnen ausdrücklich schriftlich zu. Der Dienst ist kostenlos und wird grundsätzlich als Open-Source-Projekt bereitgestellt. Es entsteht kein Anspruch auf einen dauerhaften oder unterbrechungsfreien Betrieb.</p>
     </div>
 
     <div class="legal-section">
-      <h2>2. Zulässige Nutzung & Verbotene Handlungen</h2>
-      <p>Die Nutzung der Plattform für rechtswidrige Zwecke, Spam, Missbrauch von Systemressourcen oder Angriffe auf die Infrastruktur ist ausdrücklich untersagt. Reservierte Systembezeichnungen und geschützte Namen dürfen nicht verwendet werden.</p>
+      <h2>2. Leistungsbeschreibung</h2>
+      <p>SQUALL bietet ende-zu-ende-verschlüsselte Text-, Sprach-, Medien- und Standortnachrichten, verschlüsselte Sprach- und Videoanrufe (WebRTC), optionale Stimmverfremdung, selbstzerstörenden Nachrichten bzw. einstellbare Aufbewahrungsdauern, Burner-IDs, Gruppen, Passkey-Anmeldung und optionale Push-Benachrichtigungen. Der Funktionsumfang kann je nach Client, Browser und Endgerät abweichen.</p>
+      <p>Die Web-App wird über Cloudflare bereitgestellt. Die Android- und Linux-Clients sind in den öffentlichen GitHub-Repositories <a href="https://github.com/arien-dev/squall-android" target="_blank" rel="noopener noreferrer">arien-dev/squall-android</a> und <a href="https://github.com/arien-dev/squall-linux" target="_blank" rel="noopener noreferrer">arien-dev/squall-linux</a> veröffentlicht. Die dort bereitgestellten Downloads stammen aus den jeweiligen GitHub-Releases; für deren Verfügbarkeit, Code und Lizenz gilt ergänzend die Apache-Lizenz 2.0 und die jeweilige Release-Dokumentation. Wir können Funktionen jederzeit erweitern, ändern oder einstellen, soweit Ihnen dies zumutbar ist.</p>
     </div>
 
     <div class="legal-section">
-      <h2>3. Aufbewahrung &amp; Löschung von Chats</h2>
-      <p>Nachrichten bleiben standardmäßig dauerhaft gespeichert, sofern für den jeweiligen Chat keine Aufbewahrungsdauer oder „Nach Ansehen löschen“ gewählt wurde. Nutzer können Chats jederzeit in den Einstellungen einzeln oder vollständig löschen; bei „Nach Ansehen löschen“ wird eine Nachricht nach der Anzeige beim Empfänger entfernt. Eine Wiederherstellung gelöschter Daten ist technisch ausgeschlossen. Der Anbieter übernimmt keine Haftung für Datenverluste, die durch die Nutzung der Lösch- und Aufbewahrungsfunktionen entstehen.</p>
+      <h2>3. Registrierung, Konto und Zugangsdaten</h2>
+      <p>Für die Nutzung ist ein Konto erforderlich. Bei der Registrierung geben Sie einen Nutzernamen, ein Passwort und optional einen Einladungscode an; eine 8-stellige ID wird erzeugt. Ein Anspruch auf eine bestimmte ID oder einen bestimmten Nutzernamen besteht nicht. Sie müssen wahrheitsgemäß handeln, dürfen keine fremden Identitäten oder reservierten Bezeichnungen (z. B. „admin“, „support“, „squall“) verwenden und müssen volljährig bzw. nach deutschem Recht geschäftsfähig sein oder die Zustimmung Ihres gesetzlichen Vertreters haben.</p>
+      <p>Sie sind verantwortlich für die Geheimhaltung Ihres Passworts, Ihrer Passkeys und Ihrer Endgeräte sowie für alle Aktivitäten über Ihr Konto. Melden Sie einen Verdacht auf Missbrauch unverzüglich über ein Support-Ticket. Ein Passwort können wir nicht wiederherstellen. Geht Ihr Passwort und damit der Zugang zum verschlüsselten privaten Schlüssel verloren, können verschlüsselte Nachrichten möglicherweise nicht mehr gelesen werden.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>4. Zulässige Nutzung und verbotene Handlungen</h2>
+      <p>Die Nutzung für rechtswidrige Zwecke, Spam, Massenwerbung, Belästigung, Bedrohung, Hassrede, Verbreitung von Kinderpornografie, Malware, Phishing oder Urheberrechtsverletzungen ist ausdrücklich untersagt. Ebenso untersagt sind:</p>
+      <ul>
+        <li>Angriffe, Sondierungsversuche, Überlastung oder Manipulation der Infrastruktur, der API oder der Server</li>
+        <li>Umgehung von Sicherheits-, Zugriffs- oder Aufbewahrungsfunktionen</li>
+        <li>Automatisiertes Anlegen von Konten, Scraping oder massenhaftes Versenden von Nachrichten</li>
+        <li>Verwendung reservierter Systembezeichnungen, Täuschung über die Identität des Betreibers oder des Supports</li>
+        <li>Hochladen rechtswidriger Inhalte oder Links auf rechtswidrige Inhalte</li>
+      </ul>
+      <p>Wir können Konten bei Verstößen verwarnen, vorübergehend sperren, deaktivieren oder löschen. Eine Löschung erfolgt nach Maßgabe der Datenschutzerklärung. Weitergehende gesetzliche Ansprüche bleiben unberührt.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>5. Inhalte und Verantwortlichkeit der Nutzer</h2>
+      <p>Sie sind allein verantwortlich für die Inhalte, die Sie über den Dienst versenden, hochladen oder teilen, sowie für die Rechtmäßigkeit Ihrer Kontakte und Empfänger. Durch die Ende-zu-Ende-Verschlüsselung können wir Inhalte technisch nicht entschlüsseln und nicht ohne Weiteres auf Rechtswidrigkeit prüfen. Wir sind als Diensteanbieter nicht verpflichtet, übermittelte oder gespeicherte Inhalte zu überwachen; gesetzliche Pflichten zur Entfernung oder Sperrung nach Kenntnis einer konkreten Rechtsverletzung bleiben unberührt.</p>
+      <p>Sie stellen sicher, dass Sie die erforderlichen Rechte an den versendeten Inhalten besitzen und räumen uns die zur Bereitstellung des Dienstes erforderlichen Rechte ein (insbesondere Speicherung und Übermittlung der verschlüsselten Daten).</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>6. Ende-zu-Ende-Verschlüsselung, Sicherheit und Haftung für Datenverlust</h2>
+      <p>Nachrichten und Dateien werden lokal auf Ihrem Gerät Ende-zu-Ende verschlüsselt. Verschlüsselung schützt nicht vor Zugriff auf ein kompromittiertes Endgerät, vor Schadsoftware, Bildschirmaufnahmen oder vor dem Empfänger bzw. Gesprächspartner. Die Sicherheitsnummernanzeige („Verbindung prüfen“) hilft, die Identität des Gegenübers zu prüfen; eine Verifizierung erfolgt eigenverantwortlich.</p>
+      <p>Eine Wiederherstellung gelöschter Nachrichten oder Daten ist technisch ausgeschlossen. Der Anbieter übernimmt keine Haftung für Datenverluste, die durch die Nutzung der Lösch-, Aufbewahrungs-, Notfall-Sperre- oder Abmeldefunktionen, durch Verlust von Passwort oder Passkeys, durch Gerätedefekte oder durch höhere Gewalt entstehen. Wählen Sie die Aufbewahrungsdauer und Sicherungsmaßnahmen (z. B. Sicherung des Geräts, Passkey) verantwortungsvoll.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>7. Aufbewahrung und Löschung von Chats und Konto</h2>
+      <p>Nachrichten bleiben standardmäßig dauerhaft gespeichert, sofern für den jeweiligen Chat keine Aufbewahrungsdauer oder „Nach Ansehen löschen“ gewählt wurde. Nutzer können Chats jederzeit einzeln oder vollständig löschen; bei „Nach Ansehen löschen“ wird eine Nachricht nach der Anzeige beim Empfänger entfernt. Die Deaktivierung eines Kontos sperrt die Anmeldung, löscht die Daten aber nicht. Die Kontolöschung entfernt die in der Datenschutzerklärung näher bezeichneten Daten unwiderruflich.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>8. Verfügbarkeit und Wartung</h2>
+      <p>Wir bemühen uns um einen sicheren und zuverlässigen Betrieb, schulden jedoch keine bestimmte Verfügbarkeit. Der Dienst kann jederzeit – auch kurzfristig – für Wartung, Sicherheitsupdates oder wegen Störungen bei Cloudflare oder anderen Vorleistern ganz oder teilweise nicht verfügbar sein. Ein Anspruch auf Schadensersatz wegen Ausfalls besteht nicht, soweit nicht unten anderes bestimmt ist.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>9. Haftung</h2>
+      <p>Wir haften unbeschränkt für Vorsatz und grobe Fahrlässigkeit sowie nach dem Produkthaftungsgesetz und bei Verletzung von Leben, Körper oder Gesundheit. Bei leicht fahrlässiger Verletzung wesentlicher Vertragspflichten (Kardinalpflichten) haften wir begrenzt auf den vertragstypischen, vorhersehbaren Schaden. Im Übrigen ist die Haftung für leichte Fahrlässigkeit ausgeschlossen. Die vorstehenden Haftungsbeschränkungen gelten nicht, soweit wir einen Mangel arglistig verschwiegen oder eine Garantie übernommen haben.</p>
+      <p>Dies gilt auch für Schäden durch Datenverlust, soweit Sie keine angemessenen Sicherungen vorgenommen haben. Wir haften nicht für Inhalte Dritter, für Links auf externe Websites (insbesondere GitHub, OpenStreetMap, Google-STUN) und für Handlungen anderer Nutzer.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>10. Externe Dienste und Clients von GitHub</h2>
+      <p>Die Nutzung bestimmter Funktionen erfordert Drittangebote: Cloudflare (Hosting), GitHub (Quellcode, Downloads, API), OpenStreetMap/Nominatim (Karten und Geocoding), Google-STUN (Anrufverbindungen) sowie CDNs für QR-Code-Bibliotheken. Für diese Dienste gelten die Bedingungen und Datenschutzbestimmungen der jeweiligen Anbieter. Downloads von Android-APKs oder Linux-AppImages erfolgen direkt von GitHub; wir übernehmen keine Gewähr für Verfügbarkeit, Virenfreiheit oder Richtigkeit der dort angebotenen Dateien, soweit nicht gesetzlich zwingend gehaftet wird. Prüfen Sie Downloads nach Möglichkeit über die bereitgestellten Prüfsummen (SHA-256).</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>11. Support</h2>
+      <p>Support erfolgt ausschließlich per Support-Ticket in der App oder per E-Mail an <a href="mailto:support@arien-dev.de">support@arien-dev.de</a>. Der Support ist nicht telefonisch erreichbar. Eine Reaktion oder Lösung innerhalb einer bestimmten Frist wird nicht zugesagt. Bitte senden Sie keine Passwörter oder hochsensiblen Inhalte.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>12. Änderungen der AGB</h2>
+      <p>Wir können diese AGB anpassen, wenn sich Funktionen, Technik oder Rechtslage ändern. Die aktuelle Fassung ist jederzeit auf dieser Seite abrufbar. Wesentliche Änderungen geben wir angemessen in der App bekannt. Widmen Sie der Nutzung nach Inkrafttreten nicht, können Sie Ihr Konto löschen; die fortgesetzte Nutzung gilt als Zustimmung zur geänderten Fassung.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>13. Anwendbares Recht und Streitbeilegung</h2>
+      <p>Es gilt das Recht der Bundesrepublik Deutschland unter Ausschluss des UN-Kaufrechts. Zwingende verbraucherschützende Bestimmungen des Staates, in dem Sie als Verbraucher Ihren gewöhnlichen Aufenthalt haben, bleiben unberührt. Ist der Nutzer Kaufmann, juristische Person des öffentlichen Rechts oder öffentlich-rechtliches Sondervermögen, ist Gerichtsstand Kornwestheim bzw. der Sitz des Anbieters. Wir sind nicht verpflichtet und nicht bereit, an einem Streitbeilegungsverfahren vor einer Verbraucherschlichtungsstelle teilzunehmen.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>14. Schlussbestimmungen</h2>
+      <p>Sollten einzelne Bestimmungen dieser AGB unwirksam sein oder werden, bleibt die Wirksamkeit der übrigen Bestimmungen unberührt. An die Stelle der unwirksamen Bestimmung tritt die gesetzliche Regelung. Die Verwendung von „wir“ und „Sie“ schließt alle Geschlechter ein.</p>
+      <p style="color: var(--text-muted); font-size: 13px;">Stand: Dezember 2026</p>
+    </div>
+
+    <div class="legal-nav">
+      <a href="/impressum">Impressum</a>
+      <a href="/datenschutz">Datenschutz</a>
+      <a href="/agb">AGB</a>
+      <a href="/download">Downloads</a>
+      <a href="/">Zur App</a>
     </div>
   </div>
 </body>
