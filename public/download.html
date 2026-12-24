@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Downloads • SQUALL</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <style>
+    .download-container {
+      max-width: 900px;
+      margin: 40px auto;
+      padding: 32px;
+      line-height: 1.6;
+    }
+    .download-header {
+      margin-bottom: 24px;
+      border-bottom: 1px solid var(--border-glass);
+      padding-bottom: 16px;
+    }
+    .download-header h1 {
+      font-size: 28px;
+      font-weight: 800;
+      color: var(--text-bright);
+    }
+    .download-header p {
+      color: var(--text-secondary);
+      font-size: 14px;
+      margin-top: 6px;
+    }
+    .back-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--accent-cyan);
+      text-decoration: none;
+      font-weight: 600;
+      margin-bottom: 20px;
+    }
+    .download-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 20px;
+      margin-top: 20px;
+    }
+    .download-card {
+      padding: 24px;
+      border-radius: 16px;
+      background: var(--bg-glass-card);
+      border: 1px solid var(--border-glass);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .download-card h2 {
+      font-size: 20px;
+      font-weight: 800;
+      color: var(--text-bright);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .download-card .platform-tag {
+      font-size: 12px;
+      color: var(--accent-cyan);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      font-weight: 700;
+    }
+    .download-meta {
+      color: var(--text-secondary);
+      font-size: 13px;
+      min-height: 42px;
+    }
+    .download-meta strong { color: var(--text-bright); }
+    .download-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 13px 18px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, var(--accent-cyan), var(--accent-blue, #3b82f6));
+      color: #04121f;
+      font-weight: 800;
+      font-size: 14px;
+      text-decoration: none;
+      border: none;
+      cursor: pointer;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+    }
+    .download-btn:hover { opacity: 0.9; transform: translateY(-1px); }
+    .download-btn.disabled, .download-btn[aria-disabled="true"] {
+      opacity: 0.5;
+      pointer-events: none;
+    }
+    .download-secondary {
+      color: var(--accent-cyan);
+      font-size: 13px;
+      text-decoration: none;
+      font-weight: 600;
+    }
+    .download-extra {
+      color: var(--text-muted);
+      font-size: 12px;
+    }
+    .download-extra a { color: var(--accent-cyan); }
+    .download-note {
+      margin-top: 28px;
+      padding: 18px 20px;
+      border-radius: 14px;
+      background: var(--bg-glass-card);
+      border: 1px solid var(--border-glass);
+      color: var(--text-secondary);
+      font-size: 13px;
+    }
+    .download-note h3 {
+      color: var(--text-bright);
+      font-size: 15px;
+      margin-bottom: 8px;
+    }
+    .download-note ul { padding-left: 20px; margin: 8px 0 0; }
+    .download-note li { margin-bottom: 6px; }
+    .download-note code {
+      font-size: 12px;
+      color: var(--accent-cyan);
+    }
+    .download-note a { color: var(--accent-cyan); }
+    .download-status {
+      font-size: 13px;
+      color: var(--text-muted);
+      margin-top: 8px;
+    }
+    .legal-nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      margin-top: 28px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border-glass);
+      font-size: 13px;
+    }
+    .legal-nav a { color: var(--accent-cyan); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="app-background">
+    <div class="glow-sphere glow-1"></div>
+    <div class="glow-sphere glow-2"></div>
+  </div>
+
+  <div class="download-container glass-card">
+    <a href="/" class="back-link">← Zurück zu SQUALL</a>
+
+    <div class="download-header">
+      <h1>Downloads</h1>
+      <p>Lade die aktuellen SQUALL-Clients für Android und Linux. Es werden automatisch die neuesten GitHub-Releases geladen.</p>
+    </div>
+
+    <div class="download-grid">
+      <section class="download-card" aria-labelledby="dl-android-title">
+        <span class="platform-tag">Android · APK</span>
+        <h2 id="dl-android-title">SQUALL für Android</h2>
+        <div class="download-meta" id="dl-android-meta">Lade Release-Informationen …</div>
+        <a class="download-btn" id="dl-android-btn" href="https://github.com/arien-dev/squall-android/releases/latest" target="_blank" rel="noopener noreferrer" aria-disabled="true">APK herunterladen</a>
+        <a class="download-secondary" id="dl-android-release" href="https://github.com/arien-dev/squall-android/releases/latest" target="_blank" rel="noopener noreferrer">Alle Releases auf GitHub ansehen →</a>
+        <div class="download-extra">Quelle: <a href="https://github.com/arien-dev/squall-android" target="_blank" rel="noopener noreferrer">arien-dev/squall-android</a></div>
+      </section>
+
+      <section class="download-card" aria-labelledby="dl-linux-title">
+        <span class="platform-tag">Linux · AppImage</span>
+        <h2 id="dl-linux-title">SQUALL für Linux</h2>
+        <div class="download-meta" id="dl-linux-meta">Lade Release-Informationen …</div>
+        <a class="download-btn" id="dl-linux-btn" href="https://github.com/arien-dev/squall-linux/releases/latest" target="_blank" rel="noopener noreferrer" aria-disabled="true">AppImage herunterladen</a>
+        <a class="download-secondary" id="dl-linux-release" href="https://github.com/arien-dev/squall-linux/releases/latest" target="_blank" rel="noopener noreferrer">Alle Releases auf GitHub ansehen →</a>
+        <div class="download-extra" id="dl-linux-checksum">Quelle: <a href="https://github.com/arien-dev/squall-linux" target="_blank" rel="noopener noreferrer">arien-dev/squall-linux</a></div>
+      </section>
+    </div>
+
+    <p class="download-status" id="dl-status" aria-live="polite"></p>
+
+    <div class="download-note">
+      <h3>Hinweise zur Installation</h3>
+      <ul>
+        <li><strong>Android:</strong> APK-Datei öffnen und die Installation aus unbekannten Quellen für den Browser oder Dateimanager erlauben. Der Android-Client ist die offizielle App-Version der SQUALL-Web-App.</li>
+        <li><strong>Linux:</strong> AppImage herunterladen, Ausführungsrechte setzen und starten: <code>chmod +x SQUALL-*.AppImage &amp;&amp; ./SQUALL-*.AppImage</code>.</li>
+        <li>Die Downloads kommen direkt von den GitHub-Releases. Prüfe die Dateien nach dem Download über die bereitgestellte SHA-256-Prüfsumme.</li>
+        <li>Web-App ohne Installation: <a href="/">SQUALL im Browser öffnen</a> (auch als PWA installierbar).</li>
+      </ul>
+    </div>
+
+    <div class="legal-nav">
+      <a href="/impressum">Impressum</a>
+      <a href="/datenschutz">Datenschutz</a>
+      <a href="/agb">AGB</a>
+      <a href="/download">Downloads</a>
+      <a href="/">Zur App</a>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const REPOS = {
+        android: { repo: "arien-dev/squall-android", match: (name) => /\.apk$/i.test(name) },
+        linux: { repo: "arien-dev/squall-linux", match: (name) => /\.appimage$/i.test(name) }
+      };
+
+      function formatSize(bytes) {
+        const n = Number(bytes);
+        if (!Number.isFinite(n) || n <= 0) return "";
+        if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1).replace(".", ",") + " MB";
+        if (n >= 1024) return Math.round(n / 1024) + " KB";
+        return n + " Bytes";
+      }
+
+      function formatDate(value) {
+        if (!value) return "";
+        const d = new Date(value);
+        if (Number.isNaN(d.getTime())) return "";
+        try {
+          return d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
+        } catch (e) {
+          return d.toISOString().slice(0, 10);
+        }
+      }
+
+      function setText(id, text) {
+        const el = document.getElementById(id);
+        if (el) el.textContent = text;
+      }
+
+      function renderPlatform(platform, data) {
+        const meta = document.getElementById("dl-" + platform + "-meta");
+        const btn = document.getElementById("dl-" + platform + "-btn");
+        const releaseLink = document.getElementById("dl-" + platform + "-release");
+        const cfg = REPOS[platform];
+
+        if (!meta || !btn || !releaseLink) return;
+
+        if (!data || data.error || !data.asset) {
+          const reason = data && data.error ? data.error : "Kein passendes Release-Asset gefunden.";
+          meta.innerHTML = "";
+          const strong = document.createElement("strong");
+          strong.textContent = "Automatischer Abruf nicht möglich. ";
+          meta.appendChild(strong);
+          meta.appendChild(document.createTextNode(reason + " Nutze die Schaltfläche, um die GitHub-Releases zu öffnen."));
+          btn.setAttribute("aria-disabled", "true");
+          btn.href = "https://github.com/" + cfg.repo + "/releases/latest";
+          releaseLink.href = "https://github.com/" + cfg.repo + "/releases/latest";
+          return;
+        }
+
+        const tag = data.tag || "Neuestes Release";
+        const size = formatSize(data.asset.size);
+        const date = formatDate(data.published_at);
+        const parts = [];
+        if (data.name && data.name !== tag) parts.push(data.name);
+        parts.push("Version " + tag);
+        if (date) parts.push(date);
+        if (size) parts.push(size);
+
+        meta.innerHTML = "";
+        const strong = document.createElement("strong");
+        strong.textContent = parts[0] || tag;
+        meta.appendChild(strong);
+        if (parts.length > 1) {
+          meta.appendChild(document.createElement("br"));
+          meta.appendChild(document.createTextNode(parts.slice(1).join(" · ")));
+        }
+        meta.appendChild(document.createElement("br"));
+        meta.appendChild(document.createTextNode("Datei: " + data.asset.name));
+
+        btn.href = data.asset.browser_download_url;
+        btn.removeAttribute("aria-disabled");
+        btn.textContent = platform === "android" ? "APK herunterladen (" + tag + ")" : "AppImage herunterladen (" + tag + ")";
+        releaseLink.href = data.html_url || ("https://github.com/" + cfg.repo + "/releases");
+
+        if (platform === "linux" && data.checksum && data.checksum.browser_download_url) {
+          const checksumBox = document.getElementById("dl-linux-checksum");
+          if (checksumBox) {
+            checksumBox.innerHTML = "";
+            checksumBox.appendChild(document.createTextNode("Quelle: "));
+            const repoLink = document.createElement("a");
+            repoLink.href = "https://github.com/" + cfg.repo;
+            repoLink.target = "_blank";
+            repoLink.rel = "noopener noreferrer";
+            repoLink.textContent = cfg.repo;
+            checksumBox.appendChild(repoLink);
+            checksumBox.appendChild(document.createTextNode(" · Prüfsumme: "));
+            const sumLink = document.createElement("a");
+            sumLink.href = data.checksum.browser_download_url;
+            sumLink.target = "_blank";
+            sumLink.rel = "noopener noreferrer";
+            sumLink.textContent = data.checksum.name;
+            checksumBox.appendChild(sumLink);
+          }
+        }
+      }
+
+      function renderAll(payload) {
+        renderPlatform("android", payload && payload.android);
+        renderPlatform("linux", payload && payload.linux);
+        const ok = payload && ((payload.android && payload.android.asset) || (payload.linux && payload.linux.asset));
+        setText("dl-status", ok ? "Release-Informationen werden direkt von der GitHub-API geladen." : "GitHub-API derzeit nicht erreichbar. Bitte die Release-Seiten öffnen.");
+      }
+
+      async function fetchDirectFromGitHub() {
+        const out = {};
+        for (const [platform, cfg] of Object.entries(REPOS)) {
+          try {
+            const res = await fetch("https://api.github.com/repos/" + cfg.repo + "/releases/latest", {
+              headers: { Accept: "application/vnd.github+json" }
+            });
+            if (!res.ok) {
+              out[platform] = { error: "GitHub antwortet mit Status " + res.status + ".", repo: cfg.repo };
+              continue;
+            }
+            const rel = await res.json();
+            const assets = Array.isArray(rel.assets) ? rel.assets : [];
+            const main = assets.find((a) => cfg.match(a.name));
+            const sum = assets.find((a) => /\.sha256$/i.test(a.name));
+            out[platform] = {
+              repo: cfg.repo,
+              tag: rel.tag_name || "",
+              name: rel.name || rel.tag_name || "",
+              html_url: rel.html_url || "",
+              published_at: rel.published_at || null,
+              asset: main ? { name: main.name, size: main.size, browser_download_url: main.browser_download_url } : null,
+              checksum: sum ? { name: sum.name, browser_download_url: sum.browser_download_url } : null
+            };
+          } catch (e) {
+            out[platform] = { error: "Netzwerkfehler beim Laden des Releases.", repo: cfg.repo };
+          }
+        }
+        return out;
+      }
+
+      async function init() {
+        let payload = null;
+        try {
+          const res = await fetch("/api/releases/latest", { headers: { Accept: "application/json" } });
+          if (res.ok) payload = await res.json();
+        } catch (e) {
+          payload = null;
+        }
+        if (!payload || (!payload.android && !payload.linux)) {
+          payload = await fetchDirectFromGitHub();
+        }
+        renderAll(payload);
+      }
+
+      init();
+    })();
+  </script>
+</body>
+</html>

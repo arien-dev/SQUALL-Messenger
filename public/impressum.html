@@ -8,10 +8,10 @@
   <link rel="stylesheet" href="/style.css">
   <style>
     .legal-container {
-      max-width: 800px;
+      max-width: 820px;
       margin: 40px auto;
       padding: 32px;
-      line-height: 1.6;
+      line-height: 1.65;
     }
     .legal-header {
       margin-bottom: 24px;
@@ -32,11 +32,17 @@
       color: var(--accent-cyan);
       margin-bottom: 12px;
     }
-    .legal-section p, .legal-section address {
-      font-style: normal;
+    .legal-section p, .legal-section address, .legal-section li {
       color: var(--text-secondary);
       font-size: 14px;
       margin-bottom: 8px;
+    }
+    .legal-section ul {
+      padding-left: 20px;
+      margin-bottom: 8px;
+    }
+    .legal-section a {
+      color: var(--accent-cyan);
     }
     .back-link {
       display: inline-flex;
@@ -47,6 +53,16 @@
       font-weight: 600;
       margin-bottom: 20px;
     }
+    .legal-nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      margin-top: 28px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border-glass);
+      font-size: 13px;
+    }
+    .legal-nav a { color: var(--accent-cyan); text-decoration: none; }
   </style>
 </head>
 <body>
@@ -60,34 +76,76 @@
 
     <div class="legal-header">
       <h1>Impressum</h1>
-      <p style="color: var(--text-muted); font-size: 13px;">Angaben gemäß § 5 Digital-Dienste-Gesetz (DDG)</p>
+      <p style="color: var(--text-muted); font-size: 13px;">Angaben gemäß § 5 Digitale-Dienste-Gesetz (DDG)</p>
     </div>
 
     <div class="legal-section">
-      <h2>Anbieter & Dienstdienstanbieter</h2>
+      <h2>Diensteanbieter</h2>
       <address>
         <strong>SQUALL Security Communications Project</strong><br>
-        Offizieller Entwickler: Arien Tschemeris<br>
-        Ludwig-Herr-Strasse. 9<br>
-        70806 Kornwestheim, Deutschland
+        Inhaber / Offizieller Entwickler: Arien Tschemeris<br>
+        Ludwig-Herr-Straße 9<br>
+        70806 Kornwestheim<br>
+        Deutschland
       </address>
     </div>
 
     <div class="legal-section">
       <h2>Kontakt</h2>
-      <p>Support-ID (via SQUALL): <code>11111111</code></p>
-      <p>E-Mail: a.tschemeris@atomicmail.io</p>
-      <p>GitHub: <a href="https://github.com/arien-dev/SQUALL-Messenger" target="_blank" style="color: var(--accent-cyan);">arien-dev/SQUALL-Messenger</a></p>
+      <p>E-Mail: <a href="mailto:a.tschemeris@atomicmail.io">a.tschemeris@atomicmail.io</a></p>
+      <p>Support: <a href="mailto:support@arien-dev.de">support@arien-dev.de</a> oder Support-ID <code>11111111</code> direkt in der SQUALL-App (nur per Ticket, nicht per Anruf).</p>
+      <p>GitHub: <a href="https://github.com/arien-dev/SQUALL-Messenger" target="_blank" rel="noopener noreferrer">arien-dev/SQUALL-Messenger</a></p>
+    </div>
+
+    <div class="legal-section">
+      <h2>Verantwortlich für den Inhalt nach § 18 Abs. 2 MStV</h2>
+      <address>
+        Arien Tschemeris<br>
+        Ludwig-Herr-Straße 9<br>
+        70806 Kornwestheim, Deutschland
+      </address>
+    </div>
+
+    <div class="legal-section">
+      <h2>Hinweis zu diesem Angebot</h2>
+      <p>SQUALL ist ein nicht-kommerzielles, quelloffenes Kommunikationsprojekt. Der Dienst wird unter der Apache-Lizenz 2.0 veröffentlicht. Die Nutzung ist kostenlos. Es werden keine Werbeeinnahmen erzielt und keine Nutzerdaten verkauft.</p>
+      <p>Für den Quellcode und die Clients gelten die jeweiligen Repository-Lizenzen. Maßgeblich ist der veröffentlichte Quellcode; zugesagte Eigenschaften werden nur im Umfang der jeweils aktuellen Fassung erbracht.</p>
     </div>
 
     <div class="legal-section">
       <h2>Haftung für Inhalte</h2>
-      <p>Als Diensteanbieter sind wir gemäß § 7 Abs.1 DDG für eigene Inhalte auf diesen Seiten nach den allgemeinen Gesetzen verantwortlich. Nach §§ 8 bis 10 DDG sind wir als Diensteanbieter jedoch nicht verpflichtet, übermittelte oder gespeicherte fremde Informationen zu überwachen oder nach Umständen zu forschen, die auf eine rechtswidrige Tätigkeit hinweisen.</p>
+      <p>Als Diensteanbieter sind wir gemäß § 7 Abs. 1 DDG für eigene Inhalte auf diesen Seiten nach den allgemeinen Gesetzen verantwortlich. Nach §§ 8 bis 10 DDG sind wir als Diensteanbieter jedoch nicht verpflichtet, übermittelte oder gespeicherte fremde Informationen zu überwachen oder nach Umständen zu forschen, die auf eine rechtswidrige Tätigkeit hinweisen.</p>
+      <p>Ihre Pflichten zur Entfernung oder Sperrung von Informationen nach den allgemeinen Gesetzen bleiben unberührt. Eine Haftung ist erst ab dem Zeitpunkt der Kenntnis einer konkreten Rechtsverletzung möglich. Bei Bekanntwerden entsprechender Rechtsverletzungen entfernen wir diese Inhalte unverzüglich.</p>
+      <p>Die Ende-zu-Ende-verschlüsselten Inhalte in SQUALL werden von den Nutzern selbst übermittelt. Wir können diese Inhalte technisch nicht entschlüsseln und nicht ohne Weiteres auf Rechtswidrigkeit prüfen. Hinweise auf Missbrauch nehmen wir unter den oben genannten Kontaktdaten entgegen.</p>
     </div>
 
     <div class="legal-section">
       <h2>Haftung für Links</h2>
-      <p>Unser Angebot enthält Links zu externen Websites Dritter, auf deren Inhalte wir keinen Einfluss haben. Deshalb können wir für diese fremden Inhalte auch keine Gewähr übernehmen. Für die Inhalte der verlinkten Seiten ist stets der jeweilige Anbieter oder Betreiber der Seiten verantwortlich.</p>
+      <p>Unser Angebot enthält Links zu externen Websites und Diensten Dritter, auf deren Inhalte wir keinen Einfluss haben. Deshalb können wir für diese fremden Inhalte auch keine Gewähr übernehmen. Für die Inhalte der verlinkten Seiten ist stets der jeweilige Anbieter oder Betreiber der Seiten verantwortlich. Die verlinkten Seiten werden zum Zeitpunkt der Verlinkung auf mögliche Rechtsverstöße überprüft; rechtswidrige Inhalte waren nicht erkennbar. Eine permanente inhaltliche Kontrolle der verlinkten Seiten ist ohne konkrete Anhaltspunkte einer Rechtsverletzung nicht zumutbar. Bei Bekanntwerden von Rechtsverletzungen entfernen wir solche Links unverzüglich.</p>
+      <p>Dies gilt insbesondere für die GitHub-Repositories und die dort bereitgestellten Downloads für die Android- und Linux-Clients sowie für OpenStreetMap und die Dokumentationsseite.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>Urheberrecht</h2>
+      <p>Die durch den Betreiber erstellten Inhalte und Werke auf diesen Seiten unterliegen dem deutschen Urheberrecht. Die Vervielfältigung, Bearbeitung, Verbreitung und jede Art der Verwertung außerhalb der Grenzen des Urheberrechts bedürfen der schriftlichen Zustimmung des jeweiligen Autors bzw. Erstellers. Der Quellcode von SQUALL steht, soweit nicht anders angegeben, unter der Apache-Lizenz 2.0. Downloads von Drittanbieter-Plattformen sind den jeweiligen Lizenzbedingungen zu entnehmen.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>Verbraucherstreitbeilegung</h2>
+      <p>Zur Teilnahme an einem Streitbeilegungsverfahren vor einer Verbraucherschlichtungsstelle sind wir nicht verpflichtet und nicht bereit. Der Dienst richtet sich nicht vorrangig an Verbraucher im Sinne eines kostenpflichtigen Verkaufsangebots.</p>
+    </div>
+
+    <div class="legal-section">
+      <h2>Datenschutz</h2>
+      <p>Informationen zur Verarbeitung personenbezogener Daten finden Sie in unserer <a href="/datenschutz">Datenschutzerklärung</a>. Die Nutzungsbedingungen finden Sie in den <a href="/agb">AGB</a>.</p>
+    </div>
+
+    <div class="legal-nav">
+      <a href="/impressum">Impressum</a>
+      <a href="/datenschutz">Datenschutz</a>
+      <a href="/agb">AGB</a>
+      <a href="/download">Downloads</a>
+      <a href="/">Zur App</a>
     </div>
   </div>
 </body>
