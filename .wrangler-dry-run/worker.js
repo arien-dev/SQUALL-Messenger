@@ -1,655 +1,1248 @@
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
 
-// node_modules/hash-wasm/dist/index.esm.js
-function __awaiter(thisArg, _arguments, P, generator) {
-  function adopt(value) {
-    return value instanceof P ? value : new P(function(resolve) {
-      resolve(value);
-    });
-  }
-  __name(adopt, "adopt");
-  return new (P || (P = Promise))(function(resolve, reject) {
-    function fulfilled(value) {
-      try {
-        step(generator.next(value));
-      } catch (e) {
-        reject(e);
-      }
-    }
-    __name(fulfilled, "fulfilled");
-    function rejected(value) {
-      try {
-        step(generator["throw"](value));
-      } catch (e) {
-        reject(e);
-      }
-    }
-    __name(rejected, "rejected");
-    function step(result) {
-      result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected);
-    }
-    __name(step, "step");
-    step((generator = generator.apply(thisArg, _arguments || [])).next());
-  });
+// node_modules/@noble/hashes/utils.js
+function isBytes(a) {
+  return a instanceof Uint8Array || ArrayBuffer.isView(a) && a.constructor.name === "Uint8Array" && "BYTES_PER_ELEMENT" in a && a.BYTES_PER_ELEMENT === 1;
 }
-__name(__awaiter, "__awaiter");
-var Mutex = class {
+__name(isBytes, "isBytes");
+var atitle = /* @__PURE__ */ __name((title) => title ? `"${title}" ` : "", "atitle");
+var hasOwn = /* @__PURE__ */ __name((o, k) => Object.prototype.hasOwnProperty.call(o, k), "hasOwn");
+function anumber(n, title = "") {
+  if (typeof n !== "number")
+    throw new TypeError(atitle(title) + "expected number, got " + typeof n);
+  if (!Number.isSafeInteger(n) || n < 0)
+    throw new RangeError(atitle(title) + "expected integer >= 0, got " + n);
+  return n;
+}
+__name(anumber, "anumber");
+function _checkOutputLength(length, title = "outputLen") {
+  anumber(length, title);
+  if (length >= 2 ** 29)
+    throw new RangeError(atitle(title) + "expected fewer than 2^29 bytes");
+  return length;
+}
+__name(_checkOutputLength, "_checkOutputLength");
+function abytes(value, length, title = "") {
+  if (isBytes(value) && (length === void 0 || value.length === length))
+    return value;
+  if (length !== void 0)
+    anumber(length, "length");
+  const bytes = isBytes(value);
+  const ofLen = length !== void 0 ? ` of length ${length}` : "";
+  const got = bytes ? `length=${value.length}` : `type=${typeof value}`;
+  const message = atitle(title) + "expected Uint8Array" + ofLen + ", got " + got;
+  if (!bytes)
+    throw new TypeError(message);
+  throw new RangeError(message);
+}
+__name(abytes, "abytes");
+function copyBytes(bytes) {
+  return Uint8Array.from(abytes(bytes));
+}
+__name(copyBytes, "copyBytes");
+var aobject = /* @__PURE__ */ __name((value, label) => {
+  if (value === null || typeof value !== "object" || Array.isArray(value) || Object.prototype.toString.call(value) !== "[object Object]")
+    throw new TypeError(atitle(label === "object" ? "" : label) + "expected object, got type=" + typeof value);
+}, "aobject");
+var aopts = /* @__PURE__ */ __name((value, label) => {
+  aobject(value, label);
+  if (ArrayBuffer.isView(value))
+    throw new TypeError(`"${label}" expected object, got ArrayBuffer view`);
+  if (hasOwn(value, "__proto__"))
+    throw new TypeError(`"${label}.__proto__" is not allowed`);
+}, "aopts");
+function aexists(instance, checkFinished = true) {
+  if (checkFinished !== true && checkFinished !== false)
+    throw new TypeError('"checkFinished" expected boolean, got type=' + typeof checkFinished);
+  if (instance.destroyed)
+    throw new Error("hash was destroyed");
+  if (checkFinished && instance.finished)
+    throw new Error("digest() was already called");
+}
+__name(aexists, "aexists");
+function aoutput(out, instance) {
+  abytes(out, void 0, "output");
+  const min = instance.outputLen;
+  if (!(out.length >= min)) {
+    throw new RangeError('"output" expected length >= ' + min);
+  }
+}
+__name(aoutput, "aoutput");
+function u8(arr) {
+  return new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+}
+__name(u8, "u8");
+function u32(arr) {
+  return new Uint32Array(arr.buffer, arr.byteOffset, Math.floor(arr.byteLength / 4));
+}
+__name(u32, "u32");
+function clean(...arrays) {
+  for (let i = 0; i < arrays.length; i++) {
+    arrays[i].fill(0);
+  }
+}
+__name(clean, "clean");
+var isLE = /* @__PURE__ */ (() => new Uint8Array(new Uint32Array([287454020]).buffer)[0] === 68)();
+function byteSwap(word) {
+  return word << 24 & 4278190080 | word << 8 & 16711680 | word >>> 8 & 65280 | word >>> 24 & 255;
+}
+__name(byteSwap, "byteSwap");
+var swap8IfBE = isLE ? (n) => n : (n) => byteSwap(n) >>> 0;
+function byteSwap32(arr) {
+  for (let i = 0; i < arr.length; i++) {
+    arr[i] = byteSwap(arr[i]);
+  }
+  return arr;
+}
+__name(byteSwap32, "byteSwap32");
+var swap32IfBE = isLE ? (u) => u : byteSwap32;
+function utf8ToBytes(str) {
+  if (typeof str !== "string")
+    throw new TypeError("string expected");
+  const encoded = new TextEncoder().encode(str);
+  try {
+    return new Uint8Array(encoded);
+  } finally {
+    clean(encoded);
+  }
+}
+__name(utf8ToBytes, "utf8ToBytes");
+function kdfInputToBytes(data, errorTitle = "") {
+  if (typeof data === "string")
+    return utf8ToBytes(data);
+  return abytes(data, void 0, errorTitle);
+}
+__name(kdfInputToBytes, "kdfInputToBytes");
+function checkOpts(defaults, opts, title = "opts", keys = []) {
+  aopts(defaults, "defaults");
+  if (opts !== void 0)
+    aopts(opts, title);
+  const merged = Object.assign(/* @__PURE__ */ Object.create(null), defaults, opts);
+  if (opts === void 0)
+    return merged;
+  const proto = Object.getPrototypeOf(opts);
+  if ((proto === Object.prototype || proto === null) && Object.getOwnPropertyNames(opts).length === Object.keys(opts).length)
+    return merged;
+  for (const k of keys.concat(Object.keys(defaults))) {
+    if (hasOwn(opts, k)) {
+      if (!Object.prototype.propertyIsEnumerable.call(opts, k))
+        merged[k] = opts[k];
+    } else if (k in opts) {
+      for (let p = proto; p !== null; p = Object.getPrototypeOf(p)) {
+        if (!hasOwn(p, k))
+          continue;
+        if (p === Object.prototype)
+          break;
+        throw new TypeError(`"${k}" option must be an own property`);
+      }
+    }
+  }
+  return merged;
+}
+__name(checkOpts, "checkOpts");
+function _initHasher(hashC, hashCons, info) {
+  const tmp = hashCons(void 0);
+  hashC.outputLen = tmp.outputLen;
+  hashC.blockLen = tmp.blockLen;
+  hashC.canXOF = tmp.canXOF;
+  hashC.create = (opts) => hashCons(opts);
+  if (info)
+    Object.assign(hashC, info);
+  return Object.freeze(hashC);
+}
+__name(_initHasher, "_initHasher");
+function _createHasher(hashCons, info) {
+  const hashC = /* @__PURE__ */ __name((msg, opts) => {
+    const h = hashCons(opts);
+    try {
+      return h.update(msg).digest();
+    } catch (error) {
+      h.destroy();
+      throw error;
+    }
+  }, "hashC");
+  return _initHasher(hashC, hashCons, info);
+}
+__name(_createHasher, "_createHasher");
+
+// node_modules/@noble/hashes/_blake.js
+var BSIGMA = /* @__PURE__ */ (() => {
+  const hex = "0123456789abcdefea489fd61c02b753b8c052fdae3671947931dcbe265a40f8905724afe1bc683d2c6a0b834d75fe19c51fed4a0763928bdb7ec13950f4862a6fe9b308c2d714a5a2847615fb9e3cd0";
+  const t = new Uint8Array(256);
+  for (let i = 0; i < 256; i++)
+    t[i] = parseInt(hex[i % 160], 16);
+  return t;
+})();
+
+// node_modules/@noble/hashes/blake2.js
+var B2_KEYS = ["dkLen", "key", "salt", "personalization"];
+var B2B_IV = /* @__PURE__ */ Int32Array.from([
+  4089235720,
+  1779033703,
+  2227873595,
+  3144134277,
+  4271175723,
+  1013904242,
+  1595750129,
+  2773480762,
+  2917565137,
+  1359893119,
+  725511199,
+  2600822924,
+  4215389547,
+  528734635,
+  327033209,
+  1541459225
+]);
+var BSIGMA2 = /* @__PURE__ */ (() => {
+  const t = new Uint8Array(192);
+  for (let i = 0; i < 192; i++)
+    t[i] = BSIGMA[i] << 1;
+  return t;
+})();
+var swapWordsIfBE = swap32IfBE;
+function checkBlake2Opts(outputLen, opts = {}, keyLen, saltLen, persLen) {
+  anumber(keyLen);
+  if (outputLen <= 0 || outputLen > keyLen)
+    throw new Error('"dkLen" must be 1..' + keyLen + ", got " + outputLen);
+  const { key, salt, personalization } = opts;
+  if (key !== void 0) {
+    abytes(key, void 0, "key");
+    if (key.length < 1 || key.length > keyLen)
+      throw new Error('"key" expected to be undefined or of length=1..' + keyLen);
+  }
+  if (salt !== void 0)
+    abytes(salt, saltLen, "salt");
+  if (personalization !== void 0)
+    abytes(personalization, persLen, "personalization");
+}
+__name(checkBlake2Opts, "checkBlake2Opts");
+var _BLAKE2 = class {
   static {
-    __name(this, "Mutex");
+    __name(this, "_BLAKE2");
   }
-  constructor() {
-    this.mutex = Promise.resolve();
+  S;
+  buffer;
+  buffer32;
+  words;
+  finished = false;
+  destroyed = false;
+  length = 0;
+  pos = 0;
+  blockLen;
+  outputLen;
+  canXOF = false;
+  constructor(blockLen, outputLen, words) {
+    anumber(blockLen);
+    anumber(outputLen);
+    this.blockLen = blockLen;
+    this.outputLen = outputLen;
+    this.buffer = new Uint8Array(blockLen);
+    this.words = words || Uint32Array;
+    this.buffer32 = new this.words(this.buffer.buffer, 0, blockLen >>> 2);
   }
-  lock() {
-    let begin = /* @__PURE__ */ __name(() => {
-    }, "begin");
-    this.mutex = this.mutex.then(() => new Promise(begin));
-    return new Promise((res) => {
-      begin = res;
-    });
-  }
-  dispatch(fn) {
-    return __awaiter(this, void 0, void 0, function* () {
-      const unlock = yield this.lock();
-      try {
-        return yield Promise.resolve(fn());
-      } finally {
-        unlock();
+  update(data) {
+    aexists(this);
+    abytes(data);
+    const { blockLen, buffer, buffer32 } = this;
+    const len = data.length;
+    const offset = data.byteOffset;
+    const buf = data.buffer;
+    for (let pos = 0; pos < len; ) {
+      if (this.pos === blockLen) {
+        swapWordsIfBE(buffer32);
+        this.compress(buffer32, 0, false);
+        swapWordsIfBE(buffer32);
+        this.pos = 0;
       }
-    });
-  }
-};
-var _a;
-function getGlobal() {
-  if (typeof globalThis !== "undefined")
-    return globalThis;
-  if (typeof self !== "undefined")
-    return self;
-  if (typeof window !== "undefined")
-    return window;
-  return global;
-}
-__name(getGlobal, "getGlobal");
-var globalObject = getGlobal();
-var nodeBuffer = (_a = globalObject.Buffer) !== null && _a !== void 0 ? _a : null;
-var textEncoder = globalObject.TextEncoder ? new globalObject.TextEncoder() : null;
-function hexCharCodesToInt(a, b) {
-  return (a & 15) + (a >> 6 | a >> 3 & 8) << 4 | (b & 15) + (b >> 6 | b >> 3 & 8);
-}
-__name(hexCharCodesToInt, "hexCharCodesToInt");
-function writeHexToUInt8(buf, str) {
-  const size = str.length >> 1;
-  for (let i = 0; i < size; i++) {
-    const index = i << 1;
-    buf[i] = hexCharCodesToInt(str.charCodeAt(index), str.charCodeAt(index + 1));
-  }
-}
-__name(writeHexToUInt8, "writeHexToUInt8");
-function hexStringEqualsUInt8(str, buf) {
-  if (str.length !== buf.length * 2) {
-    return false;
-  }
-  for (let i = 0; i < buf.length; i++) {
-    const strIndex = i << 1;
-    if (buf[i] !== hexCharCodesToInt(str.charCodeAt(strIndex), str.charCodeAt(strIndex + 1))) {
-      return false;
-    }
-  }
-  return true;
-}
-__name(hexStringEqualsUInt8, "hexStringEqualsUInt8");
-var alpha = "a".charCodeAt(0) - 10;
-var digit = "0".charCodeAt(0);
-function getDigestHex(tmpBuffer, input, hashLength) {
-  let p = 0;
-  for (let i = 0; i < hashLength; i++) {
-    let nibble = input[i] >>> 4;
-    tmpBuffer[p++] = nibble > 9 ? nibble + alpha : nibble + digit;
-    nibble = input[i] & 15;
-    tmpBuffer[p++] = nibble > 9 ? nibble + alpha : nibble + digit;
-  }
-  return String.fromCharCode.apply(null, tmpBuffer);
-}
-__name(getDigestHex, "getDigestHex");
-var getUInt8Buffer = nodeBuffer !== null ? (data) => {
-  if (typeof data === "string") {
-    const buf = nodeBuffer.from(data, "utf8");
-    return new Uint8Array(buf.buffer, buf.byteOffset, buf.length);
-  }
-  if (nodeBuffer.isBuffer(data)) {
-    return new Uint8Array(data.buffer, data.byteOffset, data.length);
-  }
-  if (ArrayBuffer.isView(data)) {
-    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-  }
-  throw new Error("Invalid data type!");
-} : (data) => {
-  if (typeof data === "string") {
-    return textEncoder.encode(data);
-  }
-  if (ArrayBuffer.isView(data)) {
-    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-  }
-  throw new Error("Invalid data type!");
-};
-var base64Chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-var base64Lookup = new Uint8Array(256);
-for (let i = 0; i < base64Chars.length; i++) {
-  base64Lookup[base64Chars.charCodeAt(i)] = i;
-}
-function encodeBase64(data, pad = true) {
-  const len = data.length;
-  const extraBytes = len % 3;
-  const parts = [];
-  const len2 = len - extraBytes;
-  for (let i = 0; i < len2; i += 3) {
-    const tmp = (data[i] << 16 & 16711680) + (data[i + 1] << 8 & 65280) + (data[i + 2] & 255);
-    const triplet = base64Chars.charAt(tmp >> 18 & 63) + base64Chars.charAt(tmp >> 12 & 63) + base64Chars.charAt(tmp >> 6 & 63) + base64Chars.charAt(tmp & 63);
-    parts.push(triplet);
-  }
-  if (extraBytes === 1) {
-    const tmp = data[len - 1];
-    const a = base64Chars.charAt(tmp >> 2);
-    const b = base64Chars.charAt(tmp << 4 & 63);
-    parts.push(`${a}${b}`);
-    if (pad) {
-      parts.push("==");
-    }
-  } else if (extraBytes === 2) {
-    const tmp = (data[len - 2] << 8) + data[len - 1];
-    const a = base64Chars.charAt(tmp >> 10);
-    const b = base64Chars.charAt(tmp >> 4 & 63);
-    const c = base64Chars.charAt(tmp << 2 & 63);
-    parts.push(`${a}${b}${c}`);
-    if (pad) {
-      parts.push("=");
-    }
-  }
-  return parts.join("");
-}
-__name(encodeBase64, "encodeBase64");
-function getDecodeBase64Length(data) {
-  let bufferLength = Math.floor(data.length * 0.75);
-  const len = data.length;
-  if (data[len - 1] === "=") {
-    bufferLength -= 1;
-    if (data[len - 2] === "=") {
-      bufferLength -= 1;
-    }
-  }
-  return bufferLength;
-}
-__name(getDecodeBase64Length, "getDecodeBase64Length");
-function decodeBase64(data) {
-  const bufferLength = getDecodeBase64Length(data);
-  const len = data.length;
-  const bytes = new Uint8Array(bufferLength);
-  let p = 0;
-  for (let i = 0; i < len; i += 4) {
-    const encoded1 = base64Lookup[data.charCodeAt(i)];
-    const encoded2 = base64Lookup[data.charCodeAt(i + 1)];
-    const encoded3 = base64Lookup[data.charCodeAt(i + 2)];
-    const encoded4 = base64Lookup[data.charCodeAt(i + 3)];
-    bytes[p] = encoded1 << 2 | encoded2 >> 4;
-    p += 1;
-    bytes[p] = (encoded2 & 15) << 4 | encoded3 >> 2;
-    p += 1;
-    bytes[p] = (encoded3 & 3) << 6 | encoded4 & 63;
-    p += 1;
-  }
-  return bytes;
-}
-__name(decodeBase64, "decodeBase64");
-var MAX_HEAP = 16 * 1024;
-var WASM_FUNC_HASH_LENGTH = 4;
-var wasmMutex = new Mutex();
-var wasmModuleCache = /* @__PURE__ */ new Map();
-function WASMInterface(binary, hashLength) {
-  return __awaiter(this, void 0, void 0, function* () {
-    let wasmInstance = null;
-    let memoryView = null;
-    let initialized = false;
-    if (typeof WebAssembly === "undefined") {
-      throw new Error("WebAssembly is not supported in this environment!");
-    }
-    const writeMemory = /* @__PURE__ */ __name((data, offset = 0) => {
-      memoryView.set(data, offset);
-    }, "writeMemory");
-    const getMemory = /* @__PURE__ */ __name(() => memoryView, "getMemory");
-    const getExports = /* @__PURE__ */ __name(() => wasmInstance.exports, "getExports");
-    const setMemorySize = /* @__PURE__ */ __name((totalSize) => {
-      wasmInstance.exports.Hash_SetMemorySize(totalSize);
-      const arrayOffset = wasmInstance.exports.Hash_GetBuffer();
-      const memoryBuffer = wasmInstance.exports.memory.buffer;
-      memoryView = new Uint8Array(memoryBuffer, arrayOffset, totalSize);
-    }, "setMemorySize");
-    const getStateSize = /* @__PURE__ */ __name(() => {
-      const view = new DataView(wasmInstance.exports.memory.buffer);
-      const stateSize = view.getUint32(wasmInstance.exports.STATE_SIZE, true);
-      return stateSize;
-    }, "getStateSize");
-    const loadWASMPromise = wasmMutex.dispatch(() => __awaiter(this, void 0, void 0, function* () {
-      if (!wasmModuleCache.has(binary.name)) {
-        const asm = decodeBase64(binary.data);
-        const promise = WebAssembly.compile(asm);
-        wasmModuleCache.set(binary.name, promise);
+      const take = Math.min(blockLen - this.pos, len - pos);
+      const dataOffset = offset + pos;
+      if (isLE && take === blockLen && !(dataOffset % 4) && pos + take < len) {
+        const data32 = new this.words(buf, dataOffset, Math.floor((len - pos) / 4));
+        for (let pos32 = 0; pos + blockLen < len; pos32 += buffer32.length, pos += blockLen) {
+          this.length += blockLen;
+          this.compress(data32, pos32, false);
+        }
+        continue;
       }
-      const module = yield wasmModuleCache.get(binary.name);
-      wasmInstance = yield WebAssembly.instantiate(module, {
-        // env: {
-        //   emscripten_memcpy_big: (dest, src, num) => {
-        //     const memoryBuffer = wasmInstance.exports.memory.buffer;
-        //     const memView = new Uint8Array(memoryBuffer, 0);
-        //     memView.set(memView.subarray(src, src + num), dest);
-        //   },
-        //   print_memory: (offset, len) => {
-        //     const memoryBuffer = wasmInstance.exports.memory.buffer;
-        //     const memView = new Uint8Array(memoryBuffer, 0);
-        //     console.log('print_int32', memView.subarray(offset, offset + len));
-        //   },
-        // },
-      });
-    }));
-    const setupInterface = /* @__PURE__ */ __name(() => __awaiter(this, void 0, void 0, function* () {
-      if (!wasmInstance) {
-        yield loadWASMPromise;
-      }
-      const arrayOffset = wasmInstance.exports.Hash_GetBuffer();
-      const memoryBuffer = wasmInstance.exports.memory.buffer;
-      memoryView = new Uint8Array(memoryBuffer, arrayOffset, MAX_HEAP);
-    }), "setupInterface");
-    const init = /* @__PURE__ */ __name((bits = null) => {
-      initialized = true;
-      wasmInstance.exports.Hash_Init(bits);
-    }, "init");
-    const updateUInt8Array = /* @__PURE__ */ __name((data) => {
-      let read = 0;
-      while (read < data.length) {
-        const chunk = data.subarray(read, read + MAX_HEAP);
-        read += chunk.length;
-        memoryView.set(chunk);
-        wasmInstance.exports.Hash_Update(chunk.length);
-      }
-    }, "updateUInt8Array");
-    const update = /* @__PURE__ */ __name((data) => {
-      if (!initialized) {
-        throw new Error("update() called before init()");
-      }
-      const Uint8Buffer = getUInt8Buffer(data);
-      updateUInt8Array(Uint8Buffer);
-    }, "update");
-    const digestChars = new Uint8Array(hashLength * 2);
-    const digest = /* @__PURE__ */ __name((outputType, padding = null) => {
-      if (!initialized) {
-        throw new Error("digest() called before init()");
-      }
-      initialized = false;
-      wasmInstance.exports.Hash_Final(padding);
-      if (outputType === "binary") {
-        return memoryView.slice(0, hashLength);
-      }
-      return getDigestHex(digestChars, memoryView, hashLength);
-    }, "digest");
-    const save = /* @__PURE__ */ __name(() => {
-      if (!initialized) {
-        throw new Error("save() can only be called after init() and before digest()");
-      }
-      const stateOffset = wasmInstance.exports.Hash_GetState();
-      const stateLength = getStateSize();
-      const memoryBuffer = wasmInstance.exports.memory.buffer;
-      const internalState = new Uint8Array(memoryBuffer, stateOffset, stateLength);
-      const prefixedState = new Uint8Array(WASM_FUNC_HASH_LENGTH + stateLength);
-      writeHexToUInt8(prefixedState, binary.hash);
-      prefixedState.set(internalState, WASM_FUNC_HASH_LENGTH);
-      return prefixedState;
-    }, "save");
-    const load = /* @__PURE__ */ __name((state) => {
-      if (!(state instanceof Uint8Array)) {
-        throw new Error("load() expects an Uint8Array generated by save()");
-      }
-      const stateOffset = wasmInstance.exports.Hash_GetState();
-      const stateLength = getStateSize();
-      const overallLength = WASM_FUNC_HASH_LENGTH + stateLength;
-      const memoryBuffer = wasmInstance.exports.memory.buffer;
-      if (state.length !== overallLength) {
-        throw new Error(`Bad state length (expected ${overallLength} bytes, got ${state.length})`);
-      }
-      if (!hexStringEqualsUInt8(binary.hash, state.subarray(0, WASM_FUNC_HASH_LENGTH))) {
-        throw new Error("This state was written by an incompatible hash implementation");
-      }
-      const internalState = state.subarray(WASM_FUNC_HASH_LENGTH);
-      new Uint8Array(memoryBuffer, stateOffset, stateLength).set(internalState);
-      initialized = true;
-    }, "load");
-    const isDataShort = /* @__PURE__ */ __name((data) => {
-      if (typeof data === "string") {
-        return data.length < MAX_HEAP / 4;
-      }
-      return data.byteLength < MAX_HEAP;
-    }, "isDataShort");
-    let canSimplify = isDataShort;
-    switch (binary.name) {
-      case "argon2":
-      case "scrypt":
-        canSimplify = /* @__PURE__ */ __name(() => true, "canSimplify");
-        break;
-      case "blake2b":
-      case "blake2s":
-        canSimplify = /* @__PURE__ */ __name((data, initParam) => initParam <= 512 && isDataShort(data), "canSimplify");
-        break;
-      case "blake3":
-        canSimplify = /* @__PURE__ */ __name((data, initParam) => initParam === 0 && isDataShort(data), "canSimplify");
-        break;
-      case "xxhash64":
-      // cannot simplify
-      case "xxhash3":
-      case "xxhash128":
-      case "crc64":
-        canSimplify = /* @__PURE__ */ __name(() => false, "canSimplify");
-        break;
+      buffer.set(pos === 0 && take === len ? data : data.subarray(pos, pos + take), this.pos);
+      this.pos += take;
+      this.length += take;
+      pos += take;
     }
-    const calculate = /* @__PURE__ */ __name((data, initParam = null, digestParam = null) => {
-      if (!canSimplify(data, initParam)) {
-        init(initParam);
-        update(data);
-        return digest("hex", digestParam);
-      }
-      const buffer = getUInt8Buffer(data);
-      memoryView.set(buffer);
-      wasmInstance.exports.Hash_Calculate(buffer.length, initParam, digestParam);
-      return getDigestHex(digestChars, memoryView, hashLength);
-    }, "calculate");
-    yield setupInterface();
-    return {
-      getMemory,
-      writeMemory,
-      getExports,
-      setMemorySize,
-      init,
-      update,
-      digest,
-      save,
-      load,
-      calculate,
-      hashLength
-    };
-  });
-}
-__name(WASMInterface, "WASMInterface");
-var mutex$l = new Mutex();
-var name$k = "argon2";
-var data$k = "AGFzbQEAAAABKQVgAX8Bf2AAAX9gEH9/f39/f39/f39/f39/f38AYAR/f39/AGACf38AAwYFAAECAwQFBgEBAoCAAgYIAX8BQZCoBAsHQQQGbWVtb3J5AgASSGFzaF9TZXRNZW1vcnlTaXplAAAOSGFzaF9HZXRCdWZmZXIAAQ5IYXNoX0NhbGN1bGF0ZQAECvEyBVgBAn9BACEBAkAgAEEAKAKICCICRg0AAkAgACACayIAQRB2IABBgIB8cSAASWoiAEAAQX9HDQBB/wHADwtBACEBQQBBACkDiAggAEEQdK18NwOICAsgAcALcAECfwJAQQAoAoAIIgANAEEAPwBBEHQiADYCgAhBACgCiAgiAUGAgCBGDQACQEGAgCAgAWsiAEEQdiAAQYCAfHEgAElqIgBAAEF/Rw0AQQAPC0EAQQApA4gIIABBEHStfDcDiAhBACgCgAghAAsgAAvcDgECfiAAIAQpAwAiECAAKQMAIhF8IBFCAYZC/v///x+DIBBC/////w+DfnwiEDcDACAMIBAgDCkDAIVCIIkiEDcDACAIIBAgCCkDACIRfCARQgGGQv7///8fgyAQQv////8Pg358IhA3AwAgBCAQIAQpAwCFQiiJIhA3AwAgACAQIAApAwAiEXwgEEL/////D4MgEUIBhkL+////H4N+fCIQNwMAIAwgECAMKQMAhUIwiSIQNwMAIAggECAIKQMAIhF8IBBC/////w+DIBFCAYZC/v///x+DfnwiEDcDACAEIBAgBCkDAIVCAYk3AwAgASAFKQMAIhAgASkDACIRfCARQgGGQv7///8fgyAQQv////8Pg358IhA3AwAgDSAQIA0pAwCFQiCJIhA3AwAgCSAQIAkpAwAiEXwgEUIBhkL+////H4MgEEL/////D4N+fCIQNwMAIAUgECAFKQMAhUIoiSIQNwMAIAEgECABKQMAIhF8IBBC/////w+DIBFCAYZC/v///x+DfnwiEDcDACANIBAgDSkDAIVCMIkiEDcDACAJIBAgCSkDACIRfCAQQv////8PgyARQgGGQv7///8fg358IhA3AwAgBSAQIAUpAwCFQgGJNwMAIAIgBikDACIQIAIpAwAiEXwgEUIBhkL+////H4MgEEL/////D4N+fCIQNwMAIA4gECAOKQMAhUIgiSIQNwMAIAogECAKKQMAIhF8IBFCAYZC/v///x+DIBBC/////w+DfnwiEDcDACAGIBAgBikDAIVCKIkiEDcDACACIBAgAikDACIRfCAQQv////8PgyARQgGGQv7///8fg358IhA3AwAgDiAQIA4pAwCFQjCJIhA3AwAgCiAQIAopAwAiEXwgEEL/////D4MgEUIBhkL+////H4N+fCIQNwMAIAYgECAGKQMAhUIBiTcDACADIAcpAwAiECADKQMAIhF8IBFCAYZC/v///x+DIBBC/////w+DfnwiEDcDACAPIBAgDykDAIVCIIkiEDcDACALIBAgCykDACIRfCARQgGGQv7///8fgyAQQv////8Pg358IhA3AwAgByAQIAcpAwCFQiiJIhA3AwAgAyAQIAMpAwAiEXwgEEL/////D4MgEUIBhkL+////H4N+fCIQNwMAIA8gECAPKQMAhUIwiSIQNwMAIAsgECALKQMAIhF8IBBC/////w+DIBFCAYZC/v///x+DfnwiEDcDACAHIBAgBykDAIVCAYk3AwAgACAFKQMAIhAgACkDACIRfCARQgGGQv7///8fgyAQQv////8Pg358IhA3AwAgDyAQIA8pAwCFQiCJIhA3AwAgCiAQIAopAwAiEXwgEUIBhkL+////H4MgEEL/////D4N+fCIQNwMAIAUgECAFKQMAhUIoiSIQNwMAIAAgECAAKQMAIhF8IBBC/////w+DIBFCAYZC/v///x+DfnwiEDcDACAPIBAgDykDAIVCMIkiEDcDACAKIBAgCikDACIRfCAQQv////8PgyARQgGGQv7///8fg358IhA3AwAgBSAQIAUpAwCFQgGJNwMAIAEgBikDACIQIAEpAwAiEXwgEUIBhkL+////H4MgEEL/////D4N+fCIQNwMAIAwgECAMKQMAhUIgiSIQNwMAIAsgECALKQMAIhF8IBFCAYZC/v///x+DIBBC/////w+DfnwiEDcDACAGIBAgBikDAIVCKIkiEDcDACABIBAgASkDACIRfCAQQv////8PgyARQgGGQv7///8fg358IhA3AwAgDCAQIAwpAwCFQjCJIhA3AwAgCyAQIAspAwAiEXwgEEL/////D4MgEUIBhkL+////H4N+fCIQNwMAIAYgECAGKQMAhUIBiTcDACACIAcpAwAiECACKQMAIhF8IBFCAYZC/v///x+DIBBC/////w+DfnwiEDcDACANIBAgDSkDAIVCIIkiEDcDACAIIBAgCCkDACIRfCARQgGGQv7///8fgyAQQv////8Pg358IhA3AwAgByAQIAcpAwCFQiiJIhA3AwAgAiAQIAIpAwAiEXwgEEL/////D4MgEUIBhkL+////H4N+fCIQNwMAIA0gECANKQMAhUIwiSIQNwMAIAggECAIKQMAIhF8IBBC/////w+DIBFCAYZC/v///x+DfnwiEDcDACAHIBAgBykDAIVCAYk3AwAgAyAEKQMAIhAgAykDACIRfCARQgGGQv7///8fgyAQQv////8Pg358IhA3AwAgDiAQIA4pAwCFQiCJIhA3AwAgCSAQIAkpAwAiEXwgEUIBhkL+////H4MgEEL/////D4N+fCIQNwMAIAQgECAEKQMAhUIoiSIQNwMAIAMgECADKQMAIhF8IBBC/////w+DIBFCAYZC/v///x+DfnwiEDcDACAOIBAgDikDAIVCMIkiEDcDACAJIBAgCSkDACIRfCAQQv////8PgyARQgGGQv7///8fg358IhA3AwAgBCAQIAQpAwCFQgGJNwMAC98aAQN/QQAhBEEAIAIpAwAgASkDAIU3A5AIQQAgAikDCCABKQMIhTcDmAhBACACKQMQIAEpAxCFNwOgCEEAIAIpAxggASkDGIU3A6gIQQAgAikDICABKQMghTcDsAhBACACKQMoIAEpAyiFNwO4CEEAIAIpAzAgASkDMIU3A8AIQQAgAikDOCABKQM4hTcDyAhBACACKQNAIAEpA0CFNwPQCEEAIAIpA0ggASkDSIU3A9gIQQAgAikDUCABKQNQhTcD4AhBACACKQNYIAEpA1iFNwPoCEEAIAIpA2AgASkDYIU3A/AIQQAgAikDaCABKQNohTcD+AhBACACKQNwIAEpA3CFNwOACUEAIAIpA3ggASkDeIU3A4gJQQAgAikDgAEgASkDgAGFNwOQCUEAIAIpA4gBIAEpA4gBhTcDmAlBACACKQOQASABKQOQAYU3A6AJQQAgAikDmAEgASkDmAGFNwOoCUEAIAIpA6ABIAEpA6ABhTcDsAlBACACKQOoASABKQOoAYU3A7gJQQAgAikDsAEgASkDsAGFNwPACUEAIAIpA7gBIAEpA7gBhTcDyAlBACACKQPAASABKQPAAYU3A9AJQQAgAikDyAEgASkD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";
-var hash$k = "e4cdc523";
-var wasmJson$k = {
-  name: name$k,
-  data: data$k,
-  hash: hash$k
-};
-var name$j = "blake2b";
-var data$j = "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";
-var hash$j = "c6f286e6";
-var wasmJson$j = {
-  name: name$j,
-  data: data$j,
-  hash: hash$j
-};
-var mutex$k = new Mutex();
-function validateBits$4(bits) {
-  if (!Number.isInteger(bits) || bits < 8 || bits > 512 || bits % 8 !== 0) {
-    return new Error("Invalid variant! Valid values: 8, 16, ..., 512");
+    return this;
   }
-  return null;
-}
-__name(validateBits$4, "validateBits$4");
-function getInitParam$1(outputBits, keyBits) {
-  return outputBits | keyBits << 16;
-}
-__name(getInitParam$1, "getInitParam$1");
-function createBLAKE2b(bits = 512, key = null) {
-  if (validateBits$4(bits)) {
-    return Promise.reject(validateBits$4(bits));
+  digestInto(out) {
+    aexists(this);
+    aoutput(out, this);
+    if (out.byteOffset & 3)
+      throw new RangeError('"output" expected 4-byte aligned byteOffset, got ' + out.byteOffset);
+    const { pos, buffer32 } = this;
+    this.finished = true;
+    this.buffer.fill(0, pos);
+    swapWordsIfBE(buffer32);
+    this.compress(buffer32, 0, true);
+    swapWordsIfBE(buffer32);
+    const state = this.get();
+    const out32 = out === this.buffer ? buffer32 : u32(out);
+    const full = Math.floor(this.outputLen / 4);
+    for (let i = 0; i < full; i++)
+      out32[i] = swap8IfBE(state[i]);
+    const tail = this.outputLen % 4;
+    if (!tail)
+      return;
+    const off = full * 4;
+    const word = state[full];
+    for (let i = 0; i < tail; i++)
+      out[off + i] = word >>> 8 * i;
   }
-  let keyBuffer = null;
-  let initParam = bits;
-  if (key !== null) {
-    keyBuffer = getUInt8Buffer(key);
-    if (keyBuffer.length > 64) {
-      return Promise.reject(new Error("Max key length is 64 bytes"));
-    }
-    initParam = getInitParam$1(bits, keyBuffer.length);
-  }
-  const outputSize = bits / 8;
-  return WASMInterface(wasmJson$j, outputSize).then((wasm) => {
-    if (initParam > 512) {
-      wasm.writeMemory(keyBuffer);
-    }
-    wasm.init(initParam);
-    const obj = {
-      init: initParam > 512 ? () => {
-        wasm.writeMemory(keyBuffer);
-        wasm.init(initParam);
-        return obj;
-      } : () => {
-        wasm.init(initParam);
-        return obj;
-      },
-      update: /* @__PURE__ */ __name((data) => {
-        wasm.update(data);
-        return obj;
-      }, "update"),
-      // biome-ignore lint/suspicious/noExplicitAny: Conflict with IHasher type
-      digest: /* @__PURE__ */ __name((outputType) => wasm.digest(outputType), "digest"),
-      save: /* @__PURE__ */ __name(() => wasm.save(), "save"),
-      load: /* @__PURE__ */ __name((data) => {
-        wasm.load(data);
-        return obj;
-      }, "load"),
-      blockSize: 128,
-      digestSize: outputSize
-    };
-    return obj;
-  });
-}
-__name(createBLAKE2b, "createBLAKE2b");
-function encodeResult(salt, options, res) {
-  const parameters = [
-    `m=${options.memorySize}`,
-    `t=${options.iterations}`,
-    `p=${options.parallelism}`
-  ].join(",");
-  return `$argon2${options.hashType}$v=19$${parameters}$${encodeBase64(salt, false)}$${encodeBase64(res, false)}`;
-}
-__name(encodeResult, "encodeResult");
-var uint32View = new DataView(new ArrayBuffer(4));
-function int32LE(x) {
-  uint32View.setInt32(0, x, true);
-  return new Uint8Array(uint32View.buffer);
-}
-__name(int32LE, "int32LE");
-function hashFunc(blake512, buf, len) {
-  return __awaiter(this, void 0, void 0, function* () {
-    if (len <= 64) {
-      const blake = yield createBLAKE2b(len * 8);
-      blake.update(int32LE(len));
-      blake.update(buf);
-      return blake.digest("binary");
-    }
-    const r = Math.ceil(len / 32) - 2;
-    const ret = new Uint8Array(len);
-    blake512.init();
-    blake512.update(int32LE(len));
-    blake512.update(buf);
-    let vp = blake512.digest("binary");
-    ret.set(vp.subarray(0, 32), 0);
-    for (let i = 1; i < r; i++) {
-      blake512.init();
-      blake512.update(vp);
-      vp = blake512.digest("binary");
-      ret.set(vp.subarray(0, 32), i * 32);
-    }
-    const partialBytesNeeded = len - 32 * r;
-    let blakeSmall;
-    if (partialBytesNeeded === 64) {
-      blakeSmall = blake512;
-      blakeSmall.init();
-    } else {
-      blakeSmall = yield createBLAKE2b(partialBytesNeeded * 8);
-    }
-    blakeSmall.update(vp);
-    vp = blakeSmall.digest("binary");
-    ret.set(vp.subarray(0, partialBytesNeeded), r * 32);
-    return ret;
-  });
-}
-__name(hashFunc, "hashFunc");
-function getHashType(type) {
-  switch (type) {
-    case "d":
-      return 0;
-    case "i":
-      return 1;
-    default:
-      return 2;
-  }
-}
-__name(getHashType, "getHashType");
-function argon2Internal(options) {
-  return __awaiter(this, void 0, void 0, function* () {
-    var _a2;
-    const { parallelism, iterations, hashLength } = options;
-    const password = getUInt8Buffer(options.password);
-    const salt = getUInt8Buffer(options.salt);
-    const version = 19;
-    const hashType = getHashType(options.hashType);
-    const { memorySize } = options;
-    const secret = getUInt8Buffer((_a2 = options.secret) !== null && _a2 !== void 0 ? _a2 : "");
-    const [argon2Interface, blake512] = yield Promise.all([
-      WASMInterface(wasmJson$k, 1024),
-      createBLAKE2b(512)
-    ]);
-    argon2Interface.setMemorySize(memorySize * 1024 + 1024);
-    const initVector = new Uint8Array(24);
-    const initVectorView = new DataView(initVector.buffer);
-    initVectorView.setInt32(0, parallelism, true);
-    initVectorView.setInt32(4, hashLength, true);
-    initVectorView.setInt32(8, memorySize, true);
-    initVectorView.setInt32(12, iterations, true);
-    initVectorView.setInt32(16, version, true);
-    initVectorView.setInt32(20, hashType, true);
-    argon2Interface.writeMemory(initVector, memorySize * 1024);
-    blake512.init();
-    blake512.update(initVector);
-    blake512.update(int32LE(password.length));
-    blake512.update(password);
-    blake512.update(int32LE(salt.length));
-    blake512.update(salt);
-    blake512.update(int32LE(secret.length));
-    blake512.update(secret);
-    blake512.update(int32LE(0));
-    const segments = Math.floor(memorySize / (parallelism * 4));
-    const lanes = segments * 4;
-    const param = new Uint8Array(72);
-    const H0 = blake512.digest("binary");
-    param.set(H0);
-    for (let lane = 0; lane < parallelism; lane++) {
-      param.set(int32LE(0), 64);
-      param.set(int32LE(lane), 68);
-      let position = lane * lanes;
-      let chunk = yield hashFunc(blake512, param, 1024);
-      argon2Interface.writeMemory(chunk, position * 1024);
-      position += 1;
-      param.set(int32LE(1), 64);
-      chunk = yield hashFunc(blake512, param, 1024);
-      argon2Interface.writeMemory(chunk, position * 1024);
-    }
-    const C = new Uint8Array(1024);
-    writeHexToUInt8(C, argon2Interface.calculate(new Uint8Array([]), memorySize));
-    const res = yield hashFunc(blake512, C, hashLength);
-    if (options.outputType === "hex") {
-      const digestChars = new Uint8Array(hashLength * 2);
-      return getDigestHex(digestChars, res, hashLength);
-    }
-    if (options.outputType === "encoded") {
-      return encodeResult(salt, options, res);
-    }
+  digest() {
+    const { buffer, outputLen } = this;
+    this.digestInto(buffer);
+    const res = buffer.slice(0, outputLen);
+    this.destroy();
     return res;
-  });
+  }
+  _cloneInto(to) {
+    const { buffer, length, finished, destroyed, outputLen, pos } = this;
+    to ||= new this.constructor({ dkLen: outputLen });
+    if (this.S)
+      to.S.set(this.S);
+    to.buffer.set(buffer);
+    to.destroyed = destroyed;
+    to.finished = finished;
+    to.length = length;
+    to.pos = pos;
+    to.outputLen = outputLen;
+    return to;
+  }
+  clone() {
+    return this._cloneInto();
+  }
+};
+var _BLAKE2b = class extends _BLAKE2 {
+  static {
+    __name(this, "_BLAKE2b");
+  }
+  // Same IV words as SHA-512 / BLAKE2b, encoded as LE u32 low/high halves.
+  S = B2B_IV.slice();
+  constructor(opts = {}) {
+    opts = checkOpts({}, opts, "opts", B2_KEYS);
+    const olen = opts.dkLen === void 0 ? 64 : opts.dkLen;
+    super(128, olen, Int32Array);
+    checkBlake2Opts(olen, opts, 64, 16, 16);
+    let { key, personalization, salt } = opts;
+    let keyLength = 0;
+    if (key !== void 0) {
+      abytes(key, void 0, "key");
+      keyLength = key.length;
+    }
+    const H = this.S;
+    H[0] ^= this.outputLen | keyLength << 8 | 1 << 16 | 1 << 24;
+    if (salt !== void 0) {
+      const slt = u32(copyBytes(salt));
+      for (let i = 0; i < 4; i++)
+        H[8 + i] ^= swap8IfBE(slt[i]);
+    }
+    if (personalization !== void 0) {
+      const pers = u32(copyBytes(personalization));
+      for (let i = 0; i < 4; i++)
+        H[12 + i] ^= swap8IfBE(pers[i]);
+    }
+    if (key !== void 0) {
+      const tmp = new Uint8Array(this.blockLen);
+      tmp.set(key);
+      this.update(tmp);
+      clean(tmp);
+    }
+  }
+  get() {
+    return this.S;
+  }
+  // BEGIN generated BLAKE2b compression
+  // Generated by test/misc/unrolled-blake2.js from RFC 7693 SIGMA. Do not edit by hand.
+  // Work vector in 32 scalar locals, one round body looped twelve times with pure int32
+  // unsigned-compare carries and pre-doubled BSIGMA2 (avoids float64 carries and divisions).
+  // prettier-ignore
+  compress(msg, offset, isLast) {
+    const length = this.length, H = this.S;
+    let v0l = H[0], v0h = H[1];
+    let v1l = H[2], v1h = H[3];
+    let v2l = H[4], v2h = H[5];
+    let v3l = H[6], v3h = H[7];
+    let v4l = H[8], v4h = H[9];
+    let v5l = H[10], v5h = H[11];
+    let v6l = H[12], v6h = H[13];
+    let v7l = H[14], v7h = H[15];
+    let v8l = B2B_IV[0], v8h = B2B_IV[1];
+    let v9l = B2B_IV[2], v9h = B2B_IV[3];
+    let v10l = B2B_IV[4], v10h = B2B_IV[5];
+    let v11l = B2B_IV[6], v11h = B2B_IV[7];
+    let v12l = B2B_IV[8] ^ (length | 0), v12h = B2B_IV[9] ^ (length / 4294967296 | 0);
+    let v13l = B2B_IV[10], v13h = B2B_IV[11];
+    let v14l = isLast ? ~B2B_IV[12] : B2B_IV[12], v14h = isLast ? ~B2B_IV[13] : B2B_IV[13];
+    let v15l = B2B_IV[14], v15h = B2B_IV[15];
+    let xh = 0, xl = 0, m = 0;
+    const S = BSIGMA2;
+    for (let j = 0; j < 192; j += 16) {
+      m = S[j];
+      xl = v0l + v4l | 0;
+      xh = +(xl >>> 0 < v0l >>> 0);
+      v0l = xl + msg[offset + m] | 0;
+      xh = xh + +(v0l >>> 0 < xl >>> 0) | 0;
+      v0h = ((v0h + v4h | 0) + msg[offset + m + 1] | 0) + xh | 0;
+      xh = v12h ^ v0h;
+      xl = v12l ^ v0l;
+      v12h = xl;
+      v12l = xh;
+      xl = v8l + v12l | 0;
+      v8h = (v8h + v12h | 0) + +(xl >>> 0 < v8l >>> 0) | 0;
+      v8l = xl;
+      xh = v4h ^ v8h;
+      xl = v4l ^ v8l;
+      v4h = xh >>> 24 | xl << 8;
+      v4l = xh << 8 | xl >>> 24;
+      m = S[j + 1];
+      xl = v0l + v4l | 0;
+      xh = +(xl >>> 0 < v0l >>> 0);
+      v0l = xl + msg[offset + m] | 0;
+      xh = xh + +(v0l >>> 0 < xl >>> 0) | 0;
+      v0h = ((v0h + v4h | 0) + msg[offset + m + 1] | 0) + xh | 0;
+      xh = v12h ^ v0h;
+      xl = v12l ^ v0l;
+      v12h = xh >>> 16 | xl << 16;
+      v12l = xh << 16 | xl >>> 16;
+      xl = v8l + v12l | 0;
+      v8h = (v8h + v12h | 0) + +(xl >>> 0 < v8l >>> 0) | 0;
+      v8l = xl;
+      xh = v4h ^ v8h;
+      xl = v4l ^ v8l;
+      v4h = xh << 1 | xl >>> 31;
+      v4l = xh >>> 31 | xl << 1;
+      m = S[j + 2];
+      xl = v1l + v5l | 0;
+      xh = +(xl >>> 0 < v1l >>> 0);
+      v1l = xl + msg[offset + m] | 0;
+      xh = xh + +(v1l >>> 0 < xl >>> 0) | 0;
+      v1h = ((v1h + v5h | 0) + msg[offset + m + 1] | 0) + xh | 0;
+      xh = v13h ^ v1h;
+      xl = v13l ^ v1l;
+      v13h = xl;
+      v13l = xh;
+      xl = v9l + v13l | 0;
+      v9h = (v9h + v13h | 0) + +(xl >>> 0 < v9l >>> 0) | 0;
+      v9l = xl;
+      xh = v5h ^ v9h;
+      xl = v5l ^ v9l;
+      v5h = xh >>> 24 | xl << 8;
+      v5l = xh << 8 | xl >>> 24;
+      m = S[j + 3];
+      xl = v1l + v5l | 0;
+      xh = +(xl >>> 0 < v1l >>> 0);
+      v1l = xl + msg[offset + m] | 0;
+      xh = xh + +(v1l >>> 0 < xl >>> 0) | 0;
+      v1h = ((v1h + v5h | 0) + msg[offset + m + 1] | 0) + xh | 0;
+      xh = v13h ^ v1h;
+      xl = v13l ^ v1l;
+      v13h = xh >>> 16 | xl << 16;
+      v13l = xh << 16 | xl >>> 16;
+      xl = v9l + v13l | 0;
+      v9h = (v9h + v13h | 0) + +(xl >>> 0 < v9l >>> 0) | 0;
+      v9l = xl;
+      xh = v5h ^ v9h;
+      xl = v5l ^ v9l;
+      v5h = xh << 1 | xl >>> 31;
+      v5l = xh >>> 31 | xl << 1;
+      m = S[j + 4];
+      xl = v2l + v6l | 0;
+      xh = +(xl >>> 0 < v2l >>> 0);
+      v2l = xl + msg[offset + m] | 0;
+      xh = xh + +(v2l >>> 0 < xl >>> 0) | 0;
+      v2h = ((v2h + v6h | 0) + msg[offset + m + 1] | 0) + xh | 0;
+      xh = v14h ^ v2h;
+      xl = v14l ^ v2l;
+      v14h = xl;
+      v14l = xh;
+      xl = v10l + v14l | 0;
+      v10h = (v10h + v14h | 0) + +(xl >>> 0 < v10l >>> 0) | 0;
+      v10l = xl;
+      xh = v6h ^ v10h;
+      xl = v6l ^ v10l;
+      v6h = xh >>> 24 | xl << 8;
+      v6l = xh << 8 | xl >>> 24;
+      m = S[j + 5];
+      xl = v2l + v6l | 0;
+      xh = +(xl >>> 0 < v2l >>> 0);
+      v2l = xl + msg[offset + m] | 0;
+      xh = xh + +(v2l >>> 0 < xl >>> 0) | 0;
+      v2h = ((v2h + v6h | 0) + msg[offset + m + 1] | 0) + xh | 0;
+      xh = v14h ^ v2h;
+      xl = v14l ^ v2l;
+      v14h = xh >>> 16 | xl << 16;
+      v14l = xh << 16 | xl >>> 16;
+      xl = v10l + v14l | 0;
+      v10h = (v10h + v14h | 0) + +(xl >>> 0 < v10l >>> 0) | 0;
+      v10l = xl;
+      xh = v6h ^ v10h;
+      xl = v6l ^ v10l;
+      v6h = xh << 1 | xl >>> 31;
+      v6l = xh >>> 31 | xl << 1;
+      m = S[j + 6];
+      xl = v3l + v7l | 0;
+      xh = +(xl >>> 0 < v3l >>> 0);
+      v3l = xl + msg[offset + m] | 0;
+      xh = xh + +(v3l >>> 0 < xl >>> 0) | 0;
+      v3h = ((v3h + v7h | 0) + msg[offset + m + 1] | 0) + xh | 0;
+      xh = v15h ^ v3h;
+      xl = v15l ^ v3l;
+      v15h = xl;
+      v15l = xh;
+      xl = v11l + v15l | 0;
+      v11h = (v11h + v15h | 0) + +(xl >>> 0 < v11l >>> 0) | 0;
+      v11l = xl;
+      xh = v7h ^ v11h;
+      xl = v7l ^ v11l;
+      v7h = xh >>> 24 | xl << 8;
+      v7l = xh << 8 | xl >>> 24;
+      m = S[j + 7];
+      xl = v3l + v7l | 0;
+      xh = +(xl >>> 0 < v3l >>> 0);
+      v3l = xl + msg[offset + m] | 0;
+      xh = xh + +(v3l >>> 0 < xl >>> 0) | 0;
+      v3h = ((v3h + v7h | 0) + msg[offset + m + 1] | 0) + xh | 0;
+      xh = v15h ^ v3h;
+      xl = v15l ^ v3l;
+      v15h = xh >>> 16 | xl << 16;
+      v15l = xh << 16 | xl >>> 16;
+      xl = v11l + v15l | 0;
+      v11h = (v11h + v15h | 0) + +(xl >>> 0 < v11l >>> 0) | 0;
+      v11l = xl;
+      xh = v7h ^ v11h;
+      xl = v7l ^ v11l;
+      v7h = xh << 1 | xl >>> 31;
+      v7l = xh >>> 31 | xl << 1;
+      m = S[j + 8];
+      xl = v0l + v5l | 0;
+      xh = +(xl >>> 0 < v0l >>> 0);
+      v0l = xl + msg[offset + m] | 0;
+      xh = xh + +(v0l >>> 0 < xl >>> 0) | 0;
+      v0h = ((v0h + v5h | 0) + msg[offset + m + 1] | 0) + xh | 0;
+      xh = v15h ^ v0h;
+      xl = v15l ^ v0l;
+      v15h = xl;
+      v15l = xh;
+      xl = v10l + v15l | 0;
+      v10h = (v10h + v15h | 0) + +(xl >>> 0 < v10l >>> 0) | 0;
+      v10l = xl;
+      xh = v5h ^ v10h;
+      xl = v5l ^ v10l;
+      v5h = xh >>> 24 | xl << 8;
+      v5l = xh << 8 | xl >>> 24;
+      m = S[j + 9];
+      xl = v0l + v5l | 0;
+      xh = +(xl >>> 0 < v0l >>> 0);
+      v0l = xl + msg[offset + m] | 0;
+      xh = xh + +(v0l >>> 0 < xl >>> 0) | 0;
+      v0h = ((v0h + v5h | 0) + msg[offset + m + 1] | 0) + xh | 0;
+      xh = v15h ^ v0h;
+      xl = v15l ^ v0l;
+      v15h = xh >>> 16 | xl << 16;
+      v15l = xh << 16 | xl >>> 16;
+      xl = v10l + v15l | 0;
+      v10h = (v10h + v15h | 0) + +(xl >>> 0 < v10l >>> 0) | 0;
+      v10l = xl;
+      xh = v5h ^ v10h;
+      xl = v5l ^ v10l;
+      v5h = xh << 1 | xl >>> 31;
+      v5l = xh >>> 31 | xl << 1;
+      m = S[j + 10];
+      xl = v1l + v6l | 0;
+      xh = +(xl >>> 0 < v1l >>> 0);
+      v1l = xl + msg[offset + m] | 0;
+      xh = xh + +(v1l >>> 0 < xl >>> 0) | 0;
+      v1h = ((v1h + v6h | 0) + msg[offset + m + 1] | 0) + xh | 0;
+      xh = v12h ^ v1h;
+      xl = v12l ^ v1l;
+      v12h = xl;
+      v12l = xh;
+      xl = v11l + v12l | 0;
+      v11h = (v11h + v12h | 0) + +(xl >>> 0 < v11l >>> 0) | 0;
+      v11l = xl;
+      xh = v6h ^ v11h;
+      xl = v6l ^ v11l;
+      v6h = xh >>> 24 | xl << 8;
+      v6l = xh << 8 | xl >>> 24;
+      m = S[j + 11];
+      xl = v1l + v6l | 0;
+      xh = +(xl >>> 0 < v1l >>> 0);
+      v1l = xl + msg[offset + m] | 0;
+      xh = xh + +(v1l >>> 0 < xl >>> 0) | 0;
+      v1h = ((v1h + v6h | 0) + msg[offset + m + 1] | 0) + xh | 0;
+      xh = v12h ^ v1h;
+      xl = v12l ^ v1l;
+      v12h = xh >>> 16 | xl << 16;
+      v12l = xh << 16 | xl >>> 16;
+      xl = v11l + v12l | 0;
+      v11h = (v11h + v12h | 0) + +(xl >>> 0 < v11l >>> 0) | 0;
+      v11l = xl;
+      xh = v6h ^ v11h;
+      xl = v6l ^ v11l;
+      v6h = xh << 1 | xl >>> 31;
+      v6l = xh >>> 31 | xl << 1;
+      m = S[j + 12];
+      xl = v2l + v7l | 0;
+      xh = +(xl >>> 0 < v2l >>> 0);
+      v2l = xl + msg[offset + m] | 0;
+      xh = xh + +(v2l >>> 0 < xl >>> 0) | 0;
+      v2h = ((v2h + v7h | 0) + msg[offset + m + 1] | 0) + xh | 0;
+      xh = v13h ^ v2h;
+      xl = v13l ^ v2l;
+      v13h = xl;
+      v13l = xh;
+      xl = v8l + v13l | 0;
+      v8h = (v8h + v13h | 0) + +(xl >>> 0 < v8l >>> 0) | 0;
+      v8l = xl;
+      xh = v7h ^ v8h;
+      xl = v7l ^ v8l;
+      v7h = xh >>> 24 | xl << 8;
+      v7l = xh << 8 | xl >>> 24;
+      m = S[j + 13];
+      xl = v2l + v7l | 0;
+      xh = +(xl >>> 0 < v2l >>> 0);
+      v2l = xl + msg[offset + m] | 0;
+      xh = xh + +(v2l >>> 0 < xl >>> 0) | 0;
+      v2h = ((v2h + v7h | 0) + msg[offset + m + 1] | 0) + xh | 0;
+      xh = v13h ^ v2h;
+      xl = v13l ^ v2l;
+      v13h = xh >>> 16 | xl << 16;
+      v13l = xh << 16 | xl >>> 16;
+      xl = v8l + v13l | 0;
+      v8h = (v8h + v13h | 0) + +(xl >>> 0 < v8l >>> 0) | 0;
+      v8l = xl;
+      xh = v7h ^ v8h;
+      xl = v7l ^ v8l;
+      v7h = xh << 1 | xl >>> 31;
+      v7l = xh >>> 31 | xl << 1;
+      m = S[j + 14];
+      xl = v3l + v4l | 0;
+      xh = +(xl >>> 0 < v3l >>> 0);
+      v3l = xl + msg[offset + m] | 0;
+      xh = xh + +(v3l >>> 0 < xl >>> 0) | 0;
+      v3h = ((v3h + v4h | 0) + msg[offset + m + 1] | 0) + xh | 0;
+      xh = v14h ^ v3h;
+      xl = v14l ^ v3l;
+      v14h = xl;
+      v14l = xh;
+      xl = v9l + v14l | 0;
+      v9h = (v9h + v14h | 0) + +(xl >>> 0 < v9l >>> 0) | 0;
+      v9l = xl;
+      xh = v4h ^ v9h;
+      xl = v4l ^ v9l;
+      v4h = xh >>> 24 | xl << 8;
+      v4l = xh << 8 | xl >>> 24;
+      m = S[j + 15];
+      xl = v3l + v4l | 0;
+      xh = +(xl >>> 0 < v3l >>> 0);
+      v3l = xl + msg[offset + m] | 0;
+      xh = xh + +(v3l >>> 0 < xl >>> 0) | 0;
+      v3h = ((v3h + v4h | 0) + msg[offset + m + 1] | 0) + xh | 0;
+      xh = v14h ^ v3h;
+      xl = v14l ^ v3l;
+      v14h = xh >>> 16 | xl << 16;
+      v14l = xh << 16 | xl >>> 16;
+      xl = v9l + v14l | 0;
+      v9h = (v9h + v14h | 0) + +(xl >>> 0 < v9l >>> 0) | 0;
+      v9l = xl;
+      xh = v4h ^ v9h;
+      xl = v4l ^ v9l;
+      v4h = xh << 1 | xl >>> 31;
+      v4l = xh >>> 31 | xl << 1;
+    }
+    H[0] ^= v0l ^ v8l;
+    H[1] ^= v0h ^ v8h;
+    H[2] ^= v1l ^ v9l;
+    H[3] ^= v1h ^ v9h;
+    H[4] ^= v2l ^ v10l;
+    H[5] ^= v2h ^ v10h;
+    H[6] ^= v3l ^ v11l;
+    H[7] ^= v3h ^ v11h;
+    H[8] ^= v4l ^ v12l;
+    H[9] ^= v4h ^ v12h;
+    H[10] ^= v5l ^ v13l;
+    H[11] ^= v5h ^ v13h;
+    H[12] ^= v6l ^ v14l;
+    H[13] ^= v6h ^ v14h;
+    H[14] ^= v7l ^ v15l;
+    H[15] ^= v7h ^ v15h;
+  }
+  // END generated BLAKE2b compression
+  destroy() {
+    this.destroyed = true;
+    clean(this.buffer32, this.S);
+  }
+};
+var blake2b = /* @__PURE__ */ _createHasher((opts) => new _BLAKE2b(opts));
+
+// node_modules/@noble/hashes/argon2.js
+var AT = { Argon2d: 0, Argon2i: 1, Argon2id: 2 };
+var ARGON2_SYNC_POINTS = 4;
+var abytesOrZero = /* @__PURE__ */ __name((buf, errorTitle = "") => {
+  if (buf === void 0)
+    return Uint8Array.of();
+  return kdfInputToBytes(buf, errorTitle);
+}, "abytesOrZero");
+var A2_BUF = /* @__PURE__ */ new Int32Array(768);
+var fHi = /* @__PURE__ */ __name((a, b, rl) => ((a >>> 0) + 0.5) * 4656612873077393e-25 * ((b >>> 0) + 0.5) - (rl ^ -2147483648) * 23283064365386963e-26 | 0, "fHi");
+function P(s, d) {
+  s &= 511;
+  d &= 1023;
+  let rl = 0, xl = 0, xh = 0;
+  let V00l = A2_BUF[s], V00h = A2_BUF[s + 1];
+  let V01l = A2_BUF[s + 2], V01h = A2_BUF[s + 3];
+  let V02l = A2_BUF[s + 4], V02h = A2_BUF[s + 5];
+  let V03l = A2_BUF[s + 6], V03h = A2_BUF[s + 7];
+  let V04l = A2_BUF[s + 8], V04h = A2_BUF[s + 9];
+  let V05l = A2_BUF[s + 10], V05h = A2_BUF[s + 11];
+  let V06l = A2_BUF[s + 12], V06h = A2_BUF[s + 13];
+  let V07l = A2_BUF[s + 14], V07h = A2_BUF[s + 15];
+  let V08l = A2_BUF[s + 16], V08h = A2_BUF[s + 17];
+  let V09l = A2_BUF[s + 18], V09h = A2_BUF[s + 19];
+  let V10l = A2_BUF[s + 20], V10h = A2_BUF[s + 21];
+  let V11l = A2_BUF[s + 22], V11h = A2_BUF[s + 23];
+  let V12l = A2_BUF[s + 24], V12h = A2_BUF[s + 25];
+  let V13l = A2_BUF[s + 26], V13h = A2_BUF[s + 27];
+  let V14l = A2_BUF[s + 28], V14h = A2_BUF[s + 29];
+  let V15l = A2_BUF[s + 30], V15h = A2_BUF[s + 31];
+  for (let r = 0; ; r++) {
+    rl = (V00l + V04l | 0) + (Math.imul(V00l, V04l) << 1) | 0;
+    V00h = (V00h + V04h | 0) + fHi(V00l, V04l, rl) | 0;
+    V00l = rl;
+    xh = V12h ^ V00h;
+    V12h = V12l ^ V00l;
+    V12l = xh;
+    rl = (V01l + V05l | 0) + (Math.imul(V01l, V05l) << 1) | 0;
+    V01h = (V01h + V05h | 0) + fHi(V01l, V05l, rl) | 0;
+    V01l = rl;
+    xh = V13h ^ V01h;
+    V13h = V13l ^ V01l;
+    V13l = xh;
+    rl = (V02l + V06l | 0) + (Math.imul(V02l, V06l) << 1) | 0;
+    V02h = (V02h + V06h | 0) + fHi(V02l, V06l, rl) | 0;
+    V02l = rl;
+    xh = V14h ^ V02h;
+    V14h = V14l ^ V02l;
+    V14l = xh;
+    rl = (V03l + V07l | 0) + (Math.imul(V03l, V07l) << 1) | 0;
+    V03h = (V03h + V07h | 0) + fHi(V03l, V07l, rl) | 0;
+    V03l = rl;
+    xh = V15h ^ V03h;
+    V15h = V15l ^ V03l;
+    V15l = xh;
+    rl = (V08l + V12l | 0) + (Math.imul(V08l, V12l) << 1) | 0;
+    V08h = (V08h + V12h | 0) + fHi(V08l, V12l, rl) | 0;
+    V08l = rl;
+    xh = V04h ^ V08h;
+    xl = V04l ^ V08l;
+    V04h = xh >>> 24 | xl << 8;
+    V04l = xh << 8 | xl >>> 24;
+    rl = (V09l + V13l | 0) + (Math.imul(V09l, V13l) << 1) | 0;
+    V09h = (V09h + V13h | 0) + fHi(V09l, V13l, rl) | 0;
+    V09l = rl;
+    xh = V05h ^ V09h;
+    xl = V05l ^ V09l;
+    V05h = xh >>> 24 | xl << 8;
+    V05l = xh << 8 | xl >>> 24;
+    rl = (V10l + V14l | 0) + (Math.imul(V10l, V14l) << 1) | 0;
+    V10h = (V10h + V14h | 0) + fHi(V10l, V14l, rl) | 0;
+    V10l = rl;
+    xh = V06h ^ V10h;
+    xl = V06l ^ V10l;
+    V06h = xh >>> 24 | xl << 8;
+    V06l = xh << 8 | xl >>> 24;
+    rl = (V11l + V15l | 0) + (Math.imul(V11l, V15l) << 1) | 0;
+    V11h = (V11h + V15h | 0) + fHi(V11l, V15l, rl) | 0;
+    V11l = rl;
+    xh = V07h ^ V11h;
+    xl = V07l ^ V11l;
+    V07h = xh >>> 24 | xl << 8;
+    V07l = xh << 8 | xl >>> 24;
+    rl = (V00l + V04l | 0) + (Math.imul(V00l, V04l) << 1) | 0;
+    V00h = (V00h + V04h | 0) + fHi(V00l, V04l, rl) | 0;
+    V00l = rl;
+    xh = V12h ^ V00h;
+    xl = V12l ^ V00l;
+    V12h = xh >>> 16 | xl << 16;
+    V12l = xh << 16 | xl >>> 16;
+    rl = (V01l + V05l | 0) + (Math.imul(V01l, V05l) << 1) | 0;
+    V01h = (V01h + V05h | 0) + fHi(V01l, V05l, rl) | 0;
+    V01l = rl;
+    xh = V13h ^ V01h;
+    xl = V13l ^ V01l;
+    V13h = xh >>> 16 | xl << 16;
+    V13l = xh << 16 | xl >>> 16;
+    rl = (V02l + V06l | 0) + (Math.imul(V02l, V06l) << 1) | 0;
+    V02h = (V02h + V06h | 0) + fHi(V02l, V06l, rl) | 0;
+    V02l = rl;
+    xh = V14h ^ V02h;
+    xl = V14l ^ V02l;
+    V14h = xh >>> 16 | xl << 16;
+    V14l = xh << 16 | xl >>> 16;
+    rl = (V03l + V07l | 0) + (Math.imul(V03l, V07l) << 1) | 0;
+    V03h = (V03h + V07h | 0) + fHi(V03l, V07l, rl) | 0;
+    V03l = rl;
+    xh = V15h ^ V03h;
+    xl = V15l ^ V03l;
+    V15h = xh >>> 16 | xl << 16;
+    V15l = xh << 16 | xl >>> 16;
+    rl = (V08l + V12l | 0) + (Math.imul(V08l, V12l) << 1) | 0;
+    V08h = (V08h + V12h | 0) + fHi(V08l, V12l, rl) | 0;
+    V08l = rl;
+    xh = V04h ^ V08h;
+    xl = V04l ^ V08l;
+    V04h = xh << 1 | xl >>> 31;
+    V04l = xh >>> 31 | xl << 1;
+    rl = (V09l + V13l | 0) + (Math.imul(V09l, V13l) << 1) | 0;
+    V09h = (V09h + V13h | 0) + fHi(V09l, V13l, rl) | 0;
+    V09l = rl;
+    xh = V05h ^ V09h;
+    xl = V05l ^ V09l;
+    V05h = xh << 1 | xl >>> 31;
+    V05l = xh >>> 31 | xl << 1;
+    rl = (V10l + V14l | 0) + (Math.imul(V10l, V14l) << 1) | 0;
+    V10h = (V10h + V14h | 0) + fHi(V10l, V14l, rl) | 0;
+    V10l = rl;
+    xh = V06h ^ V10h;
+    xl = V06l ^ V10l;
+    V06h = xh << 1 | xl >>> 31;
+    V06l = xh >>> 31 | xl << 1;
+    rl = (V11l + V15l | 0) + (Math.imul(V11l, V15l) << 1) | 0;
+    V11h = (V11h + V15h | 0) + fHi(V11l, V15l, rl) | 0;
+    V11l = rl;
+    xh = V07h ^ V11h;
+    xl = V07l ^ V11l;
+    V07h = xh << 1 | xl >>> 31;
+    V07l = xh >>> 31 | xl << 1;
+    if (r)
+      break;
+    xl = V04l;
+    V04l = V05l;
+    V05l = V06l;
+    V06l = V07l;
+    V07l = xl;
+    xh = V04h;
+    V04h = V05h;
+    V05h = V06h;
+    V06h = V07h;
+    V07h = xh;
+    xl = V08l;
+    V08l = V10l;
+    V10l = xl;
+    xl = V09l;
+    V09l = V11l;
+    V11l = xl;
+    xh = V08h;
+    V08h = V10h;
+    V10h = xh;
+    xh = V09h;
+    V09h = V11h;
+    V11h = xh;
+    xl = V15l;
+    V15l = V14l;
+    V14l = V13l;
+    V13l = V12l;
+    V12l = xl;
+    xh = V15h;
+    V15h = V14h;
+    V14h = V13h;
+    V13h = V12h;
+    V12h = xh;
+  }
+  A2_BUF[d] = V00l;
+  A2_BUF[d + 1] = V00h;
+  A2_BUF[d + 2] = V01l;
+  A2_BUF[d + 3] = V01h;
+  A2_BUF[d + 32] = V02l;
+  A2_BUF[d + 33] = V02h;
+  A2_BUF[d + 34] = V03l;
+  A2_BUF[d + 35] = V03h;
+  A2_BUF[d + 64] = V07l;
+  A2_BUF[d + 65] = V07h;
+  A2_BUF[d + 66] = V04l;
+  A2_BUF[d + 67] = V04h;
+  A2_BUF[d + 96] = V05l;
+  A2_BUF[d + 97] = V05h;
+  A2_BUF[d + 98] = V06l;
+  A2_BUF[d + 99] = V06h;
+  A2_BUF[d + 128] = V10l;
+  A2_BUF[d + 129] = V10h;
+  A2_BUF[d + 130] = V11l;
+  A2_BUF[d + 131] = V11h;
+  A2_BUF[d + 160] = V08l;
+  A2_BUF[d + 161] = V08h;
+  A2_BUF[d + 162] = V09l;
+  A2_BUF[d + 163] = V09h;
+  A2_BUF[d + 192] = V13l;
+  A2_BUF[d + 193] = V13h;
+  A2_BUF[d + 194] = V14l;
+  A2_BUF[d + 195] = V14h;
+  A2_BUF[d + 224] = V15l;
+  A2_BUF[d + 225] = V15h;
+  A2_BUF[d + 226] = V12l;
+  A2_BUF[d + 227] = V12h;
 }
-__name(argon2Internal, "argon2Internal");
-var validateOptions$3 = /* @__PURE__ */ __name((options) => {
-  var _a2;
-  if (!options || typeof options !== "object") {
-    throw new Error("Invalid options parameter. It requires an object.");
+__name(P, "P");
+function block(x, xPos, yPos, outPos, xorOut) {
+  xPos &= 1073741823;
+  yPos &= 1073741823;
+  outPos &= 1073741823;
+  for (let i = 0; i < 256; i += 4) {
+    A2_BUF[i] = x[xPos + i] ^ x[yPos + i];
+    A2_BUF[i + 1] = x[xPos + i + 1] ^ x[yPos + i + 1];
+    A2_BUF[i + 2] = x[xPos + i + 2] ^ x[yPos + i + 2];
+    A2_BUF[i + 3] = x[xPos + i + 3] ^ x[yPos + i + 3];
   }
-  if (!options.password) {
-    throw new Error("Password must be specified");
+  P(0, 256);
+  P(32, 260);
+  P(64, 264);
+  P(96, 268);
+  P(128, 272);
+  P(160, 276);
+  P(192, 280);
+  P(224, 284);
+  P(256, 512);
+  P(288, 516);
+  P(320, 520);
+  P(352, 524);
+  P(384, 528);
+  P(416, 532);
+  P(448, 536);
+  P(480, 540);
+  if (xorOut) {
+    for (let i = 0; i < 256; i += 4) {
+      x[outPos + i] ^= A2_BUF[i] ^ A2_BUF[512 + i];
+      x[outPos + i + 1] ^= A2_BUF[i + 1] ^ A2_BUF[513 + i];
+      x[outPos + i + 2] ^= A2_BUF[i + 2] ^ A2_BUF[514 + i];
+      x[outPos + i + 3] ^= A2_BUF[i + 3] ^ A2_BUF[515 + i];
+    }
+  } else {
+    for (let i = 0; i < 256; i += 4) {
+      x[outPos + i] = A2_BUF[i] ^ A2_BUF[512 + i];
+      x[outPos + i + 1] = A2_BUF[i + 1] ^ A2_BUF[513 + i];
+      x[outPos + i + 2] = A2_BUF[i + 2] ^ A2_BUF[514 + i];
+      x[outPos + i + 3] = A2_BUF[i + 3] ^ A2_BUF[515 + i];
+    }
   }
-  options.password = getUInt8Buffer(options.password);
-  if (options.password.length < 1) {
-    throw new Error("Password must be specified");
-  }
-  if (!options.salt) {
-    throw new Error("Salt must be specified");
-  }
-  options.salt = getUInt8Buffer(options.salt);
-  if (options.salt.length < 8) {
-    throw new Error("Salt should be at least 8 bytes long");
-  }
-  options.secret = getUInt8Buffer((_a2 = options.secret) !== null && _a2 !== void 0 ? _a2 : "");
-  if (!Number.isInteger(options.iterations) || options.iterations < 1) {
-    throw new Error("Iterations should be a positive number");
-  }
-  if (!Number.isInteger(options.parallelism) || options.parallelism < 1) {
-    throw new Error("Parallelism should be a positive number");
-  }
-  if (!Number.isInteger(options.hashLength) || options.hashLength < 4) {
-    throw new Error("Hash length should be at least 4 bytes.");
-  }
-  if (!Number.isInteger(options.memorySize)) {
-    throw new Error("Memory size should be specified.");
-  }
-  if (options.memorySize < 8 * options.parallelism) {
-    throw new Error("Memory size should be at least 8 * parallelism.");
-  }
-  if (options.outputType === void 0) {
-    options.outputType = "hex";
-  }
-  if (!["hex", "binary", "encoded"].includes(options.outputType)) {
-    throw new Error(`Insupported output type ${options.outputType}. Valid values: ['hex', 'binary', 'encoded']`);
-  }
-}, "validateOptions$3");
-function argon2id(options) {
-  return __awaiter(this, void 0, void 0, function* () {
-    validateOptions$3(options);
-    return argon2Internal(Object.assign(Object.assign({}, options), { hashType: "id" }));
-  });
 }
-__name(argon2id, "argon2id");
-var mutex$j = new Mutex();
-var mutex$i = new Mutex();
-var mutex$h = new Mutex();
-var mutex$g = new Mutex();
-var polyBuffer = new Uint8Array(8);
-var mutex$f = new Mutex();
-var mutex$e = new Mutex();
-var mutex$d = new Mutex();
-var mutex$c = new Mutex();
-var mutex$b = new Mutex();
-var mutex$a = new Mutex();
-var mutex$9 = new Mutex();
-var mutex$8 = new Mutex();
-var mutex$7 = new Mutex();
-var mutex$6 = new Mutex();
-var mutex$5 = new Mutex();
-var seedBuffer$2 = new Uint8Array(8);
-var mutex$4 = new Mutex();
-var seedBuffer$1 = new Uint8Array(8);
-var mutex$3 = new Mutex();
-var seedBuffer = new Uint8Array(8);
-var mutex$2 = new Mutex();
-var mutex$1 = new Mutex();
-var mutex = new Mutex();
+__name(block, "block");
+function Hp(A, dkLen) {
+  const A8 = u8(A);
+  const T = new Uint32Array(1);
+  const T8 = u8(T);
+  T[0] = swap8IfBE(dkLen);
+  const first = blake2b.create({ dkLen: Math.min(dkLen, 64) });
+  let V;
+  try {
+    V = first.update(T8).update(A8).digest();
+  } catch (error) {
+    first.destroy();
+    throw error;
+  }
+  if (dkLen <= 64)
+    return V;
+  let out;
+  try {
+    out = new Uint8Array(dkLen);
+    out.set(V.subarray(0, 32));
+    let pos = 32;
+    const init = blake2b.create();
+    const Vh = blake2b.create();
+    try {
+      for (; dkLen - pos > 64; pos += 32) {
+        init._cloneInto(Vh).update(V).digestInto(V);
+        out.set(V.subarray(0, 32), pos);
+      }
+    } finally {
+      Vh.destroy();
+      init.destroy();
+    }
+    const last = blake2b.create({ dkLen: dkLen - pos });
+    try {
+      last.update(V).digestInto(out.subarray(pos));
+    } finally {
+      last.destroy();
+    }
+    return out;
+  } catch (error) {
+    if (out)
+      clean(out);
+    throw error;
+  } finally {
+    clean(V, T);
+  }
+}
+__name(Hp, "Hp");
+function indexAlpha(r, s, laneLen, segmentLen, index, randL, sameLane = false) {
+  let area;
+  if (r === 0) {
+    if (s === 0)
+      area = index - 1;
+    else if (sameLane)
+      area = s * segmentLen + index - 1;
+    else
+      area = s * segmentLen + (index == 0 ? -1 : 0);
+  } else if (sameLane)
+    area = laneLen - segmentLen + index - 1;
+  else
+    area = laneLen - segmentLen + (index == 0 ? -1 : 0);
+  const startPos = r !== 0 && s !== ARGON2_SYNC_POINTS - 1 ? (s + 1) * segmentLen : 0;
+  const randLow = Math.imul(randL, randL);
+  const randHigh = (randL * randL - (randLow >>> 0)) * 23283064365386963e-26 + 0.5 >>> 0;
+  const areaLow = Math.imul(area, randHigh);
+  const areaHigh = (area * randHigh - (areaLow >>> 0)) * 23283064365386963e-26 + 0.5 | 0;
+  const pos = startPos + (area - 1 - areaHigh);
+  return pos >= laneLen ? pos - laneLen : pos;
+}
+__name(indexAlpha, "indexAlpha");
+var maxUint32 = 4294967296;
+var ARGON2_DEFAULT_MEMORY = 1048576;
+var ARGON2_DEFAULT_MAXMEM = 1073741824;
+function isU32(num) {
+  return Number.isSafeInteger(num) && num >= 0 && num < maxUint32;
+}
+__name(isU32, "isU32");
+var ARGON2_KEYS = [
+  "t",
+  "m",
+  "p",
+  "version",
+  "key",
+  "personalization",
+  "dkLen",
+  "asyncTick",
+  "maxmem",
+  "onProgress"
+];
+function argon2Opts(opts = {}) {
+  opts = checkOpts({}, opts, "opts", ARGON2_KEYS);
+  const merged = Object.assign(/* @__PURE__ */ Object.create(null), {
+    t: 3,
+    m: ARGON2_DEFAULT_MEMORY,
+    p: 1,
+    version: 19,
+    dkLen: 32,
+    maxmem: ARGON2_DEFAULT_MAXMEM,
+    asyncTick: 10
+  });
+  for (let [k, v] of Object.entries(opts))
+    if (v !== void 0)
+      merged[k] = v;
+  const { dkLen, p, m, t, version, onProgress, asyncTick } = merged;
+  anumber(dkLen, "dkLen");
+  anumber(p, "p");
+  anumber(m, "m");
+  anumber(t, "t");
+  if (!isU32(dkLen) || dkLen < 4)
+    throw new RangeError('"dkLen" must be 4..');
+  _checkOutputLength(dkLen, "dkLen");
+  if (!isU32(p) || p < 1 || p >= Math.pow(2, 24))
+    throw new RangeError('"p" must be 1..2^24');
+  if (!isU32(m))
+    throw new RangeError('"m" must be 0..2^32');
+  if (!isU32(t) || t < 1)
+    throw new RangeError('"t" (iterations) must be 1..2^32');
+  if (onProgress !== void 0 && typeof onProgress !== "function")
+    throw new TypeError('"onProgress" must be a function');
+  anumber(asyncTick, "asyncTick");
+  if (!isU32(m) || m < 8 * p)
+    throw new RangeError('"m" (memory) must be at least 8*p bytes');
+  anumber(version, "version");
+  if (version !== 16 && version !== 19)
+    throw new RangeError('"version" must be 0x10 or 0x13, got ' + version);
+  return merged;
+}
+__name(argon2Opts, "argon2Opts");
+function argon2InitialHash(password, salt, type, opts) {
+  const ownedInputs = [];
+  const BUF = new Uint32Array(1);
+  const BUF8 = u8(BUF);
+  let h;
+  let H0;
+  let succeeded = false;
+  const rememberOwned = /* @__PURE__ */ __name((input, bytes) => {
+    if (typeof input === "string")
+      ownedInputs.push(bytes);
+    return bytes;
+  }, "rememberOwned");
+  try {
+    const passwordBytes = rememberOwned(password, kdfInputToBytes(password, "password"));
+    const saltBytes = rememberOwned(salt, kdfInputToBytes(salt, "salt"));
+    if (!isU32(passwordBytes.length))
+      throw new RangeError('"password" must be less of length 1..4Gb');
+    if (!isU32(saltBytes.length) || saltBytes.length < 8)
+      throw new RangeError('"salt" must be of length 8..4Gb');
+    if (!Object.values(AT).includes(type))
+      throw new Error('"type" was invalid');
+    let { p, dkLen, m, t, version, key, personalization, maxmem, onProgress, asyncTick } = argon2Opts(opts);
+    const keyInput = key;
+    key = rememberOwned(keyInput, abytesOrZero(keyInput, "key"));
+    const personalizationInput = personalization;
+    personalization = rememberOwned(personalizationInput, abytesOrZero(personalizationInput, "personalization"));
+    if (!isU32(key.length))
+      throw new RangeError('"key" must be of length 0..4Gb');
+    if (!isU32(personalization.length))
+      throw new RangeError('"personalization" must be of length 0..4Gb');
+    h = blake2b.create();
+    for (let item of [p, dkLen, m, t, version, type]) {
+      BUF[0] = swap8IfBE(item);
+      h.update(BUF8);
+    }
+    for (let i of [passwordBytes, saltBytes, key, personalization]) {
+      BUF[0] = swap8IfBE(i.length);
+      h.update(BUF8).update(i);
+    }
+    H0 = new Uint32Array(18);
+    h.digestInto(u8(H0));
+    succeeded = true;
+    return { H0, p, dkLen, m, t, version, maxmem, onProgress, asyncTick };
+  } finally {
+    if (h)
+      h.destroy();
+    clean(BUF, ...ownedInputs);
+    if (!succeeded && H0)
+      clean(H0);
+  }
+}
+__name(argon2InitialHash, "argon2InitialHash");
+function argon2Init(password, salt, type, opts) {
+  const { H0, p, dkLen, m, t, version, maxmem, onProgress, asyncTick } = argon2InitialHash(password, salt, type, opts);
+  let B;
+  try {
+    const lanes = p;
+    const mP = 4 * p * Math.floor(m / (ARGON2_SYNC_POINTS * p));
+    const laneLen = Math.floor(mP / p);
+    const segmentLen = Math.floor(laneLen / ARGON2_SYNC_POINTS);
+    const memUsed = mP * 1024;
+    anumber(maxmem, "maxmem");
+    if (!isU32(maxmem))
+      throw new RangeError('"maxmem" expected <2**32, got ' + maxmem);
+    if (memUsed > maxmem)
+      throw new RangeError('"maxmem" limit was hit: memUsed(mP*1024)=' + memUsed + ", maxmem=" + maxmem);
+    if (dkLen > maxmem)
+      throw new RangeError('"maxmem" limit was hit: dkLen=' + dkLen + ", maxmem=" + maxmem);
+    B = new Int32Array(memUsed / 4);
+    for (let l = 0; l < p; l++) {
+      const i = 256 * laneLen * l;
+      H0[17] = swap8IfBE(l);
+      for (let j = 0; j < 2; j++) {
+        H0[16] = swap8IfBE(j);
+        const block2 = Hp(H0, 1024);
+        try {
+          B.set(swap32IfBE(u32(block2)), i + j * 256);
+        } finally {
+          clean(block2);
+        }
+      }
+    }
+    let perBlock;
+    if (onProgress) {
+      const totalBlock = t * ARGON2_SYNC_POINTS * p * segmentLen - 2 * p;
+      const callbackPer = Math.max(Math.floor(totalBlock / 1e4), 1);
+      let blockCnt = 0;
+      perBlock = /* @__PURE__ */ __name(() => {
+        blockCnt++;
+        if (onProgress && (!(blockCnt % callbackPer) || blockCnt === totalBlock))
+          onProgress(blockCnt / totalBlock);
+      }, "perBlock");
+    }
+    return { type, mP, p, t, version, B, laneLen, lanes, segmentLen, dkLen, perBlock, asyncTick };
+  } catch (error) {
+    if (B)
+      clean(B);
+    throw error;
+  } finally {
+    clean(H0);
+  }
+}
+__name(argon2Init, "argon2Init");
+function argon2Output(B, p, laneLen, dkLen) {
+  const B_final = new Uint32Array(256);
+  try {
+    for (let l = 0; l < p; l++)
+      for (let j = 0; j < 256; j++)
+        B_final[j] ^= B[256 * (laneLen * l + laneLen - 1) + j];
+    return Hp(swap32IfBE(B_final), dkLen);
+  } finally {
+    clean(B_final);
+  }
+}
+__name(argon2Output, "argon2Output");
+function argon2(type, password, salt, opts) {
+  const address = new Int32Array(4 * 256);
+  const ctx = argon2Init(password, salt, type, opts);
+  const { mP, p, t, version, B, laneLen, lanes, segmentLen, perBlock } = ctx;
+  try {
+    address[256 + 6] = mP;
+    address[256 + 8] = t;
+    address[256 + 10] = type;
+    for (let r = 0; r < t; r++) {
+      const xorOut = r > 0 && version === 19;
+      address[256 + 0] = r;
+      for (let s = 0; s < ARGON2_SYNC_POINTS; s++) {
+        address[256 + 4] = s;
+        const dataIndependent = type == AT.Argon2i || type == AT.Argon2id && r === 0 && s < 2;
+        for (let l = 0; l < p; l++) {
+          address[256 + 2] = l;
+          address[256 + 12] = 0;
+          let startPos = 0;
+          if (r === 0 && s === 0) {
+            startPos = 2;
+            if (dataIndependent) {
+              address[256 + 12]++;
+              block(address, 256, 2 * 256, 3 * 256, false);
+              block(address, 3 * 256, 2 * 256, 0, false);
+            }
+          }
+          const laneStart = l * laneLen;
+          const laneEnd = laneStart + laneLen - 1;
+          let offset = laneStart + s * segmentLen + startPos;
+          let prev = offset === laneStart ? laneEnd : offset - 1;
+          for (let index = startPos; index < segmentLen; index++, offset++) {
+            if (perBlock) {
+              clean(A2_BUF);
+              perBlock();
+            }
+            let randL, randH;
+            if (dataIndependent) {
+              const i128 = index & 127;
+              if (i128 === 0) {
+                address[256 + 12]++;
+                block(address, 256, 2 * 256, 3 * 256, false);
+                block(address, 3 * 256, 2 * 256, 0, false);
+              }
+              randL = address[2 * i128] >>> 0;
+              randH = address[2 * i128 + 1] >>> 0;
+            } else {
+              const T = 256 * prev;
+              randL = B[T] >>> 0;
+              randH = B[T + 1] >>> 0;
+            }
+            const refLane = r === 0 && s === 0 ? l : lanes === 1 ? 0 : randH % lanes;
+            const refPos = indexAlpha(r, s, laneLen, segmentLen, index, randL, refLane === l);
+            const refBlock = laneLen * refLane + refPos;
+            block(B, 256 * prev, 256 * refBlock, offset * 256, xorOut);
+            prev = offset;
+          }
+        }
+      }
+    }
+    return argon2Output(B, p, laneLen, ctx.dkLen);
+  } finally {
+    clean(A2_BUF, address, B);
+  }
+}
+__name(argon2, "argon2");
+var argon2id = /* @__PURE__ */ __name((password, salt, opts = {}) => argon2(AT.Argon2id, password, salt, opts), "argon2id");
 
 // src/lib.js
 var CORS_HEADERS = {
@@ -861,17 +1454,8 @@ function timingSafeEqual(a, b) {
   return diff === 0;
 }
 __name(timingSafeEqual, "timingSafeEqual");
-async function runArgon2id(password, salt, m, t, p, hashLength) {
-  const key = await argon2id({
-    password,
-    salt,
-    parallelism: p,
-    iterations: t,
-    memorySize: m,
-    hashLength,
-    outputType: "binary"
-  });
-  return new Uint8Array(key);
+function runArgon2id(password, salt, m, t, p, hashLength) {
+  return argon2id(password, salt, { t, m, p, dkLen: hashLength, maxmem: Math.max(64 * 1024 * 1024, m * 2048) });
 }
 __name(runArgon2id, "runArgon2id");
 async function hashPassword(password) {
@@ -1530,13 +2114,13 @@ async function ensureLegacyRoomsMigrated(env) {
 __name(ensureLegacyRoomsMigrated, "ensureLegacyRoomsMigrated");
 function base64ByteLength(value) {
   if (typeof value !== "string") return -1;
-  const clean = value.trim().replace(/-/g, "+").replace(/_/g, "/");
-  if (!clean || !/^[A-Za-z0-9+/]+={0,2}$/.test(clean)) return -1;
-  if (clean.length % 4 === 1) return -1;
+  const clean2 = value.trim().replace(/-/g, "+").replace(/_/g, "/");
+  if (!clean2 || !/^[A-Za-z0-9+/]+={0,2}$/.test(clean2)) return -1;
+  if (clean2.length % 4 === 1) return -1;
   let padding = 0;
-  if (clean.endsWith("==")) padding = 2;
-  else if (clean.endsWith("=")) padding = 1;
-  return Math.floor(clean.length * 3 / 4) - padding;
+  if (clean2.endsWith("==")) padding = 2;
+  else if (clean2.endsWith("=")) padding = 1;
+  return Math.floor(clean2.length * 3 / 4) - padding;
 }
 __name(base64ByteLength, "base64ByteLength");
 function parseEncryptedPayload(input) {
@@ -2865,6 +3449,7 @@ async function handleApi(request, env, ctx, url) {
   if (pathname === "/api/auth/register" && method === "POST") {
     const body = await readJsonBody(request);
     const { username, password, main_number, encrypted_private_key, public_key, invite_code } = body;
+    const cryptoCaps = String(body.crypto_caps || "").split(",").map((s) => s.trim()).filter((s) => s === "v1" || s === "v2").join(",");
     if (!username || !password || !main_number || !encrypted_private_key || !public_key) {
       return errorResponse("Fehlende Felder f\xFCr Registrierung.", 400);
     }
@@ -2913,9 +3498,9 @@ async function handleApi(request, env, ctx, url) {
       await env.DB.batch([
         env.DB.prepare("INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)").bind(userId, username, passwordHash, nowIso),
         env.DB.prepare(
-          `INSERT INTO profiles (id, username, main_number, encrypted_private_key, public_key, is_disabled, is_admin, role, created_at)
-           VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`
-        ).bind(userId, username, main_number, encrypted_private_key, public_key, userIsAdmin ? 1 : 0, userRole, nowIso)
+          `INSERT INTO profiles (id, username, main_number, encrypted_private_key, public_key, crypto_caps, is_disabled, is_admin, role, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
+        ).bind(userId, username, main_number, encrypted_private_key, public_key, cryptoCaps, userIsAdmin ? 1 : 0, userRole, nowIso)
       ]);
     } catch (e) {
       return errorResponse("Profil konnte nicht angelegt werden. Nutzername oder ID ist bereits vergeben.", 409);
@@ -3030,8 +3615,6 @@ async function handleApi(request, env, ctx, url) {
       env.DB.prepare("DELETE FROM user_contacts WHERE user_id = ?").bind(userId),
       env.DB.prepare("DELETE FROM disposable_numbers WHERE user_id = ?").bind(userId),
       env.DB.prepare("DELETE FROM support_tickets WHERE user_id = ?").bind(userId),
-      env.DB.prepare("DELETE FROM passkeys WHERE user_id = ?").bind(userId),
-      env.DB.prepare("DELETE FROM webauthn_challenges WHERE user_id = ?").bind(userId),
       env.DB.prepare("DELETE FROM ws_tickets WHERE user_id = ?").bind(userId),
       env.DB.prepare("DELETE FROM key_bundles WHERE user_id = ?").bind(userId),
       env.DB.prepare("DELETE FROM one_time_prekeys WHERE user_id = ?").bind(userId),
@@ -3112,10 +3695,32 @@ ${messageLegacy}`;
     const trl = await checkRateLimit(env, `turn:${auth.user.id}`, 60, 3600);
     if (!trl.allowed) return jsonResponse({ error: "Zu viele Anfragen." }, 429, { "Retry-After": String(trl.retryAfter) });
     const iceServers = [];
-    const stunUrls = String(env.STUN_URLS || (env.STUN_URL ? env.STUN_URL : "")).split(",").map((s) => s.trim()).filter(Boolean);
-    if (stunUrls.length) iceServers.push({ urls: stunUrls });
-    if (env.TURN_SECRET) {
-      const ttl = 600;
+    let relayRecommended = false;
+    const ttl = 600;
+    if (env.TURN_KEY_ID && env.TURN_KEY_API_TOKEN) {
+      try {
+        const cfRes = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(env.TURN_KEY_ID)}/credentials/generate-ice-servers`, {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${env.TURN_KEY_API_TOKEN}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({ ttl, customIdentifier: String(auth.user.id).slice(0, 64) })
+        });
+        if (cfRes.ok) {
+          const cfData = await cfRes.json();
+          if (cfData && Array.isArray(cfData.iceServers)) {
+            for (const srv of cfData.iceServers) iceServers.push(srv);
+            relayRecommended = true;
+          }
+        } else {
+          console.error("Cloudflare TURN credential error:", cfRes.status);
+        }
+      } catch (err) {
+        console.error("Cloudflare TURN request error:", err);
+      }
+    }
+    if (!iceServers.length && env.TURN_SECRET) {
       const username = `${Math.floor(Date.now() / 1e3) + ttl}:${auth.user.id}`;
       const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.TURN_SECRET), { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
       const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(username));
@@ -3124,8 +3729,11 @@ ${messageLegacy}`;
       const credential = btoa(bin);
       const turnUrls = String(env.TURN_URLS || "turn:turn.squall.arien-dev.de:3478?transport=udp,turns:turn.squall.arien-dev.de:5349?transport=tcp").split(",").map((s) => s.trim()).filter(Boolean);
       iceServers.push({ urls: turnUrls, username, credential });
+      relayRecommended = true;
     }
-    return jsonResponse({ iceServers, ttl: 600, relayRecommended: !!env.TURN_SECRET });
+    const stunUrls = String(env.STUN_URLS || (env.STUN_URL ? env.STUN_URL : "stun:stun.cloudflare.com:3478")).split(",").map((s) => s.trim()).filter(Boolean);
+    if (stunUrls.length) iceServers.unshift({ urls: stunUrls });
+    return jsonResponse({ iceServers, ttl, relayRecommended });
   }
   if (pathname === "/api/ws-ticket" && method === "POST") {
     const auth = await getAuthUser(env, request);
@@ -3142,7 +3750,7 @@ ${messageLegacy}`;
     if (!rrl.allowed) return jsonResponse({ error: "Zu viele Anfragen." }, 429, { "Retry-After": String(rrl.retryAfter) });
     const cleanSearch = rawSearch.trim();
     if (cleanSearch === "111111" || cleanSearch === "11111111" || cleanSearch === "000000" || cleanSearch === "00000000" || cleanSearch.toLowerCase() === "support") {
-      const supp = await env.DB.prepare("SELECT id, public_key, display_name, avatar_file_id, share_profile, username, bio FROM profiles WHERE main_number = ?").bind("11111111").first();
+      const supp = await env.DB.prepare("SELECT id, public_key, display_name, avatar_file_id, share_profile, username, bio, crypto_caps FROM profiles WHERE main_number = ?").bind("11111111").first();
       const suppKey = supp && supp.public_key && supp.public_key.length > 10 ? supp.public_key : env.SUPPORT_PUBLIC_KEY || null;
       return jsonResponse({
         number: "11111111",
@@ -3152,6 +3760,7 @@ ${messageLegacy}`;
         avatar_url: supp && supp.avatar_file_id ? `/api/avatars/${supp.id}` : null,
         bio: supp && supp.bio || "",
         share_profile: true,
+        crypto_caps: supp && supp.crypto_caps || "",
         isSupport: true,
         is_disabled: false,
         isBurner: false
@@ -3159,9 +3768,9 @@ ${messageLegacy}`;
     }
     let profile = null;
     if (/^\d{8}$/.test(cleanSearch)) {
-      profile = await env.DB.prepare("SELECT id, public_key, display_name, avatar_file_id, share_profile, is_disabled, username, main_number, bio FROM profiles WHERE main_number = ?").bind(cleanSearch).first();
+      profile = await env.DB.prepare("SELECT id, public_key, display_name, avatar_file_id, share_profile, is_disabled, username, main_number, bio, crypto_caps FROM profiles WHERE main_number = ?").bind(cleanSearch).first();
     } else {
-      profile = await env.DB.prepare("SELECT id, public_key, display_name, avatar_file_id, share_profile, is_disabled, username, main_number, bio FROM profiles WHERE lower(username) = lower(?)").bind(cleanSearch).first();
+      profile = await env.DB.prepare("SELECT id, public_key, display_name, avatar_file_id, share_profile, is_disabled, username, main_number, bio, crypto_caps FROM profiles WHERE lower(username) = lower(?)").bind(cleanSearch).first();
     }
     if (profile) {
       const isProfDisabled = !!profile.is_disabled;
@@ -3175,11 +3784,12 @@ ${messageLegacy}`;
         avatar_url: isShared && profile.avatar_file_id ? `/api/avatars/${profile.id}` : null,
         bio: isShared ? profile.bio || "" : "",
         share_profile: isShared,
+        crypto_caps: profile.crypto_caps || "",
         isBurner: false
       });
     }
     const burner = await env.DB.prepare(
-      `SELECT d.user_id, d.expires_at, p.id, p.public_key, p.display_name, p.avatar_file_id, p.share_profile, p.is_disabled, p.username, p.bio
+      `SELECT d.user_id, d.expires_at, p.id, p.public_key, p.display_name, p.avatar_file_id, p.share_profile, p.is_disabled, p.username, p.bio, p.crypto_caps
        FROM disposable_numbers d JOIN profiles p ON p.id = d.user_id
        WHERE d.burner_number = ? AND d.active = 1`
     ).bind(cleanSearch).first();
@@ -3198,6 +3808,7 @@ ${messageLegacy}`;
           avatar_url: isShared && burner.avatar_file_id ? `/api/avatars/${burner.id}` : null,
           bio: isShared ? burner.bio || "" : "",
           share_profile: isShared,
+          crypto_caps: burner.crypto_caps || "",
           isBurner: true
         });
       }
@@ -3238,6 +3849,11 @@ ${messageLegacy}`;
     if (body.encrypted_private_key !== void 0) {
       sets.push("encrypted_private_key = ?");
       values.push(body.encrypted_private_key);
+    }
+    if (body.crypto_caps !== void 0) {
+      const caps = String(body.crypto_caps || "").split(",").map((s) => s.trim()).filter((s) => s === "v1" || s === "v2").join(",");
+      sets.push("crypto_caps = ?");
+      values.push(caps);
     }
     if (sets.length > 0) {
       values.push(auth.user.id);
@@ -3727,13 +4343,4 @@ export {
   SUPPORT_SERVICE_ID,
   worker_default as default
 };
-/*! Bundled license information:
-
-hash-wasm/dist/index.esm.js:
-  (*!
-   * hash-wasm (https://www.npmjs.com/package/hash-wasm)
-   * (c) Dani Biro
-   * @license MIT
-   *)
-*/
 //# sourceMappingURL=worker.js.map

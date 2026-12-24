@@ -101,6 +101,16 @@ test("Push-Payload enthält keine Namen, Nummern oder Texte", () => {
   assert.equal(call.body, "Eingehender Anruf");
 });
 
+test("v2-Capability-Aushandlung schützt ältere Clients vor unlesbaren Nachrichten", () => {
+  const worker = readFileSync(new URL("../src/worker.js", import.meta.url), "utf8");
+  assert.match(worker, /crypto_caps: profile\.crypto_caps/);
+  assert.match(worker, /crypto_caps = \?/);
+  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  assert.match(app, /peerSupportsV2\(sharedKey\)/);
+  assert.match(app, /async function ensureCryptoCapabilitiesAdvertised/);
+  assert.match(app, /crypto_caps: 'v1,v2'/);
+});
+
 test("P0-Härtung: Passkey-Routen deaktiviert, keine simplewebauthn-Referenzen", () => {
   const worker = readFileSync(new URL("../src/worker.js", import.meta.url), "utf8");
   assert.equal(/simplewebauthn/i.test(worker), false);

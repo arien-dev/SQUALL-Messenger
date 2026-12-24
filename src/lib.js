@@ -1,7 +1,7 @@
 // SQUALL – gemeinsame Helfer für den Cloudflare Worker
 // (HTTP-Helfer, Auth/JWT, WebAuthn-Challenges, Argon2id, Settings, Support-Tickets, Rate-Limits)
 
-import { argon2id } from "hash-wasm";
+import { argon2id } from "@noble/hashes/argon2.js";
 
 export const CORS_HEADERS = {
   "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
@@ -207,17 +207,10 @@ function timingSafeEqual(a, b) {
   return diff === 0;
 }
 
-async function runArgon2id(password, salt, m, t, p, hashLength) {
-  const key = await argon2id({
-    password,
-    salt,
-    parallelism: p,
-    iterations: t,
-    memorySize: m,
-    hashLength,
-    outputType: "binary"
-  });
-  return new Uint8Array(key);
+// Pure-JS-Argon2id (@noble/hashes): Workers verbietet WebAssembly.compile zur Laufzeit,
+// hash-wasm würde daher bei jedem Hash-Aufruf mit CompileError fehlschlagen.
+function runArgon2id(password, salt, m, t, p, hashLength) {
+  return argon2id(password, salt, { t, m, p, dkLen: hashLength, maxmem: Math.max(64 * 1024 * 1024, m * 2048) });
 }
 
 export async function hashPassword(password) {

@@ -818,12 +818,14 @@ async function startE2eeCall(type) {
     setupRTCPeerConnection();
 
     const offer = await peerConnection.createOffer();
-    await peerConnection.setLocalDescription(offer);
+    const offerInit = normalizeSdpInit(offer, 'offer');
+    if (!offerInit) throw new Error('Ungültige SDP-Beschreibung erzeugt.');
+    await peerConnection.setLocalDescription(offerInit);
     if (callId !== activeCallId || callPhase !== 'outgoing') return;
 
     const offerSent = await sendCallSignal('call-offer', {
       callType: currentCallType,
-      sdp: offer
+      sdp: offerInit
     });
     if (!offerSent && callId === activeCallId && callPhase === 'outgoing') {
       showToast('Anruf konnte nicht gesendet werden. Ist der Kontakt erreichbar?', true);
@@ -877,13 +879,15 @@ async function startMeshGroupCall(type) {
       if (callId !== activeCallId || !activeGroup) return;
       const pc = setupMeshPeerConnection(memberNumber);
       const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
+      const offerInit = normalizeSdpInit(offer, 'offer');
+      if (!offerInit) throw new Error('Ungültige SDP-Beschreibung erzeugt.');
+      await pc.setLocalDescription(offerInit);
 
       await sendDirectCallSignal('call-offer', memberNumber, {
         callType: currentCallType,
         groupId: activeGroup ? activeGroup.id : null,
         groupName: activeGroup ? activeGroup.name : null,
-        sdp: offer
+        sdp: offerInit
       });
     }
     if (callId !== activeCallId) return;
@@ -1000,6 +1004,31 @@ function updateMeshVideoGridUI() {
     tile.appendChild(label);
     grid.appendChild(tile);
   });
+}
+
+// Normalisiert SDP je nach Browser/Alt-Client (Objekt, RTCSessionDescription-Instanz oder String)
+// auf einen reinen RTCSessionDescriptionInit mit gültigem type und sdp.
+function normalizeSdpInit(raw, fallbackType) {
+  let value = raw;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        value = JSON.parse(trimmed);
+      } catch (e) {
+        value = { type: fallbackType, sdp: value };
+      }
+    } else {
+      value = { type: fallbackType, sdp: value };
+    }
+  }
+  if (!value || typeof value !== 'object') return null;
+  const validTypes = ['offer', 'answer', 'pranswer', 'rollback'];
+  const type = validTypes.includes(value.type) ? value.type : fallbackType;
+  if (!validTypes.includes(type)) return null;
+  const sdp = typeof value.sdp === 'string' ? value.sdp : '';
+  if (!sdp.trim()) return null;
+  return { type, sdp };
 }
 
 function setupRTCPeerConnection() {
@@ -1200,7 +1229,9 @@ async function handleIncomingCallSignal(signal) {
     stopRingtoneSound();
     try {
       if (!peerConnection.currentRemoteDescription) {
-        await peerConnection.setRemoteDescription(new RTCSessionDescription(signalData.sdp));
+        const answerInit = normalizeSdpInit(signalData.sdp, 'answer');
+        if (!answerInit) throw new Error('Ungültige SDP-Antwort empfangen.');
+        await peerConnection.setRemoteDescription(answerInit);
       }
       await flushPendingIceCandidates();
       callPhase = 'active';
@@ -1293,16 +1324,20 @@ async function acceptIncomingCall() {
     localMediaStream = stream;
     setupRTCPeerConnection();
 
-    await peerConnection.setRemoteDescription(new RTCSessionDescription(window._pendingCallOffer));
+    const offerInit = normalizeSdpInit(window._pendingCallOffer, 'offer');
+    if (!offerInit) throw new Error('Ungültige SDP-Beschreibung empfangen.');
+    await peerConnection.setRemoteDescription(offerInit);
     window._pendingCallOffer = null;
     if (peerNumber !== activeCallPeerNumber || callId !== activeCallId || !peerConnection) return;
     await flushPendingIceCandidates();
 
     const answer = await peerConnection.createAnswer();
-    await peerConnection.setLocalDescription(answer);
+    const answerInit = normalizeSdpInit(answer, 'answer');
+    if (!answerInit) throw new Error('Ungültige SDP-Antwort erzeugt.');
+    await peerConnection.setLocalDescription(answerInit);
     if (peerNumber !== activeCallPeerNumber || callId !== activeCallId || !peerConnection) return;
 
-    const answerSent = await sendCallSignal('call-answer', { sdp: answer });
+    const answerSent = await sendCallSignal('call-answer', { sdp: answerInit });
     if (peerNumber !== activeCallPeerNumber || callId !== activeCallId) return;
     if (!answerSent) {
       showToast('Anruf konnte nicht verbunden werden.', true);
@@ -1879,10 +1914,16 @@ const sharedKeyPeerMap = new WeakMap();
 const VAULT_ARGON2 = { m: 32768, t: 3, p: 1, hashLength: 32 };
 const VAULT_PBKDF2_ITERATIONS = 600000;
 
-function rememberSharedKeyPeer(sharedKey, peerPubKeyB64) {
+function rememberSharedKeyPeer(sharedKey, peerPubKeyB64, peerCryptoCaps = null) {
   if (sharedKey && peerPubKeyB64) {
-    try { sharedKeyPeerMap.set(sharedKey, peerPubKeyB64); } catch (e) {}
+    try { sharedKeyPeerMap.set(sharedKey, { pubKeyB64: peerPubKeyB64, caps: String(peerCryptoCaps || '') }); } catch (e) {}
   }
+}
+
+function peerSupportsV2(sharedKey) {
+  const meta = sharedKeyPeerMap.get(sharedKey);
+  if (!meta) return false;
+  return String(meta.caps || '').split(',').map(s => s.trim()).includes('v2');
 }
 
 function bytesToBase64(bytes) {
@@ -1943,7 +1984,7 @@ async function importPublicKey(jwkB64) {
   }
 }
 
-async function deriveSharedAesKey(privateKey, peerPublicKey, peerPubKeyB64 = null) {
+async function deriveSharedAesKey(privateKey, peerPublicKey, peerPubKeyB64 = null, peerCryptoCaps = null) {
   const key = await window.crypto.subtle.deriveKey(
     { name: "ECDH", public: peerPublicKey },
     privateKey,
@@ -1951,7 +1992,7 @@ async function deriveSharedAesKey(privateKey, peerPublicKey, peerPubKeyB64 = nul
     false,
     ["encrypt", "decrypt"]
   );
-  rememberSharedKeyPeer(key, peerPubKeyB64);
+  rememberSharedKeyPeer(key, peerPubKeyB64, peerCryptoCaps);
   return key;
 }
 
@@ -2289,9 +2330,10 @@ function unpadMessagePayload(decryptedStr) {
 async function encryptPayload(text, sharedKey) {
   const paddedText = padMessagePayload(text);
   const enc = new TextEncoder();
-  const peerPubB64 = sharedKeyPeerMap.get(sharedKey);
-  // Protokoll v2: pro Nachricht ephemeres ECDH + HKDF + AAD (Getrennte Message-Keys, kein statischer AES-Key).
-  if (peerPubB64 && localKeyPair && localPubKeyB64 && localKeyPair.privateKey) {
+  const peerMeta = sharedKeyPeerMap.get(sharedKey);
+  const peerPubB64 = peerMeta && peerMeta.pubKeyB64;
+  // Protokoll v2 nur senden, wenn der Gegenüber es laut Profil unterstützt (Abwärtskompatibilität zu alten Clients).
+  if (peerPubB64 && peerSupportsV2(sharedKey) && localKeyPair && localPubKeyB64 && localKeyPair.privateKey) {
     try {
       const peerPub = await importPublicKey(peerPubB64);
       const eph = await window.crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
@@ -2359,7 +2401,8 @@ async function decryptPayload(payloadJsonOrObj, sharedKey) {
 
   let decryptedBuffer;
   if (data.v === 2 && data.ephemeral_key && data.sender_key_id) {
-    const peerPubB64 = sharedKeyPeerMap.get(sharedKey);
+    const peerMeta = sharedKeyPeerMap.get(sharedKey);
+    const peerPubB64 = peerMeta && peerMeta.pubKeyB64;
     if (!peerPubB64 || !localKeyPair || !localKeyPair.privateKey) {
       throw new Error('v2-Nachricht kann ohne Peer-Schlüssel nicht entschlüsselt werden.');
     }
@@ -4767,7 +4810,7 @@ async function ensureActivePeerSharedKey() {
   if (!activeContact.sharedKey) {
     if (activeContact.pubKeyB64) {
       const peerKey = await importPublicKey(activeContact.pubKeyB64);
-      activeContact.sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerKey, activeContact.pubKeyB64);
+      activeContact.sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerKey, activeContact.pubKeyB64, activeContact.cryptoCaps);
     } else {
       throw new Error('Kein Schlüssel für diesen Kontakt vorhanden. Bitte Kontakt erneut hinzufügen.');
     }
@@ -5138,12 +5181,16 @@ async function refreshActiveContactProfile(contact) {
     contact.display_name = data.display_name || null;
     contact.avatar_url = data.avatar_url || null;
     contact.bio = data.bio || '';
+    const nextCaps = data.crypto_caps || '';
+    contact.cryptoCaps = nextCaps;
     if (data.public_key && data.public_key !== contact.pubKeyB64) {
       contact.pubKeyB64 = data.public_key;
       try {
         const peerKey = await importPublicKey(data.public_key);
-        contact.sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerKey, contact.pubKeyB64);
+        contact.sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerKey, contact.pubKeyB64, nextCaps);
       } catch (e) {}
+    } else if (contact.sharedKey && contact.pubKeyB64) {
+      rememberSharedKeyPeer(contact.sharedKey, contact.pubKeyB64, nextCaps);
     }
     if (activeContact === contact) {
       const isSupportChat = !!(contact.isSupport || contact.number === '11111111' || contact.number === '00000000');
@@ -5775,6 +5822,7 @@ async function handleRegistration() {
         main_number: mainNumber,
         encrypted_private_key: encryptedPrivateKeyStr,
         public_key: pubKeyB64,
+        crypto_caps: 'v1,v2',
         invite_code: verifiedInviteCode
       })
     });
@@ -6126,7 +6174,7 @@ async function handleCreateSupportTicket() {
         const suppData = await keyRes.json();
         if (suppData && suppData.public_key) {
           const suppPub = await importPublicKey(suppData.public_key);
-          const suppKey = await deriveSharedAesKey(localKeyPair.privateKey, suppPub, suppData.public_key);
+          const suppKey = await deriveSharedAesKey(localKeyPair.privateKey, suppPub, suppData.public_key, suppData.crypto_caps);
           const encPayload = await encryptPayload(JSON.stringify({ subject, category, message }), suppKey);
           ticketPayload = { encrypted_payload: encPayload, category, subject };
         }
@@ -6178,10 +6226,29 @@ function cleanupLegacyPasskeyStorage() {
 
 // --- MAIN CHAT INTERFACE LOGIC ---
 
+async function ensureCryptoCapabilitiesAdvertised() {
+  if (!accessToken || !currentUser) return;
+  const caps = 'v1,v2';
+  if (userProfile && userProfile.crypto_caps === caps) return;
+  try {
+    const res = await fetch('/api/profiles/update', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${accessToken}` },
+      body: JSON.stringify({ crypto_caps: caps })
+    });
+    if (res.ok) {
+      if (!userProfile) userProfile = {};
+      userProfile.crypto_caps = caps;
+      saveSessionData().catch(() => {});
+    }
+  } catch (e) {}
+}
+
 async function initMainChatUI() {
   document.getElementById('landing-page').classList.add('hidden');
   document.getElementById('app').classList.remove('hidden');
   refreshRtcConfig();
+  await ensureCryptoCapabilitiesAdvertised();
 
   const myAvatarEl = document.getElementById('my-avatar');
   const ownName = (userProfile && userProfile.display_name) || currentUser.username;
@@ -6874,7 +6941,7 @@ async function loadContactsFromApi() {
             let sharedKey = null;
             if (!isSupportContact) {
               const peerKey = await importPublicKey(keyData.public_key);
-              sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerKey, keyData.public_key);
+              sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerKey, keyData.public_key, keyData.crypto_caps);
             }
             contacts.push({
               number: item.contact_number,
@@ -6882,6 +6949,7 @@ async function loadContactsFromApi() {
               display_name: keyData.display_name || null,
               avatar_url: keyData.avatar_url || null,
               bio: keyData.bio || '',
+              cryptoCaps: keyData.crypto_caps || '',
               share_profile: keyData.share_profile,
               nickname: item.nickname || (isSupportContact ? 'Support' : null),
               isBurner: keyData.isBurner,
@@ -7142,7 +7210,7 @@ async function addOrResolveContact(rawNumber, options = {}) {
   if (!resolvedIsSupport) {
     try {
       peerPubKeyObj = await importPublicKey(data.public_key);
-      sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerPubKeyObj, data.public_key);
+      sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerPubKeyObj, data.public_key, data.crypto_caps);
     } catch (e) {
       throw new Error("Public Key nicht verfügbar");
     }
@@ -7156,6 +7224,7 @@ async function addOrResolveContact(rawNumber, options = {}) {
     display_name: data.display_name || null,
     avatar_url: data.avatar_url || null,
     bio: data.bio || '',
+    cryptoCaps: data.crypto_caps || '',
     share_profile: data.share_profile,
     nickname: initialNickname,
     isBurner: !!data.isBurner,
@@ -7692,7 +7761,7 @@ async function handleSendMessage(e) {
       if (activeContact.pubKeyB64) {
         try {
           const peerKey = await importPublicKey(activeContact.pubKeyB64);
-          activeContact.sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerKey, activeContact.pubKeyB64);
+          activeContact.sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, peerKey, activeContact.pubKeyB64, activeContact.cryptoCaps);
         } catch (e) {
           throw new Error('Verschlüsselungsschlüssel (Shared Key) konnte nicht abgeleitet werden. Bitte Kontakt erneut hinzufügen.');
         }

@@ -522,6 +522,7 @@ async function handleApi(request, env, ctx, url) {
   if (pathname === "/api/auth/register" && method === "POST") {
     const body = await readJsonBody(request);
     const { username, password, main_number, encrypted_private_key, public_key, invite_code } = body;
+    const cryptoCaps = String(body.crypto_caps || "").split(",").map((s) => s.trim()).filter((s) => s === "v1" || s === "v2").join(",");
     if (!username || !password || !main_number || !encrypted_private_key || !public_key) {
       return errorResponse("Fehlende Felder für Registrierung.", 400);
     }
@@ -570,9 +571,9 @@ async function handleApi(request, env, ctx, url) {
       await env.DB.batch([
         env.DB.prepare("INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)").bind(userId, username, passwordHash, nowIso),
         env.DB.prepare(
-          `INSERT INTO profiles (id, username, main_number, encrypted_private_key, public_key, is_disabled, is_admin, role, created_at)
-           VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`
-        ).bind(userId, username, main_number, encrypted_private_key, public_key, userIsAdmin ? 1 : 0, userRole, nowIso)
+          `INSERT INTO profiles (id, username, main_number, encrypted_private_key, public_key, crypto_caps, is_disabled, is_admin, role, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
+        ).bind(userId, username, main_number, encrypted_private_key, public_key, cryptoCaps, userIsAdmin ? 1 : 0, userRole, nowIso)
       ]);
     } catch (e) {
       return errorResponse("Profil konnte nicht angelegt werden. Nutzername oder ID ist bereits vergeben.", 409);
@@ -685,8 +686,6 @@ async function handleApi(request, env, ctx, url) {
       env.DB.prepare("DELETE FROM user_contacts WHERE user_id = ?").bind(userId),
       env.DB.prepare("DELETE FROM disposable_numbers WHERE user_id = ?").bind(userId),
       env.DB.prepare("DELETE FROM support_tickets WHERE user_id = ?").bind(userId),
-      env.DB.prepare("DELETE FROM passkeys WHERE user_id = ?").bind(userId),
-      env.DB.prepare("DELETE FROM webauthn_challenges WHERE user_id = ?").bind(userId),
       env.DB.prepare("DELETE FROM ws_tickets WHERE user_id = ?").bind(userId),
       env.DB.prepare("DELETE FROM key_bundles WHERE user_id = ?").bind(userId),
       env.DB.prepare("DELETE FROM one_time_prekeys WHERE user_id = ?").bind(userId),
@@ -767,10 +766,36 @@ async function handleApi(request, env, ctx, url) {
     const trl = await checkRateLimit(env, `turn:${auth.user.id}`, 60, 3600);
     if (!trl.allowed) return jsonResponse({ error: "Zu viele Anfragen." }, 429, { "Retry-After": String(trl.retryAfter) });
     const iceServers = [];
-    const stunUrls = String(env.STUN_URLS || (env.STUN_URL ? env.STUN_URL : "")).split(",").map((s) => s.trim()).filter(Boolean);
-    if (stunUrls.length) iceServers.push({ urls: stunUrls });
-    if (env.TURN_SECRET) {
-      const ttl = 600;
+    let relayRecommended = false;
+    const ttl = 600;
+
+    // Bevorzugt: Cloudflare Realtime TURN (Managed, 1000 GB/Monat kostenlos, kein eigener Server).
+    if (env.TURN_KEY_ID && env.TURN_KEY_API_TOKEN) {
+      try {
+        const cfRes = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(env.TURN_KEY_ID)}/credentials/generate-ice-servers`, {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${env.TURN_KEY_API_TOKEN}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({ ttl, customIdentifier: String(auth.user.id).slice(0, 64) })
+        });
+        if (cfRes.ok) {
+          const cfData = await cfRes.json();
+          if (cfData && Array.isArray(cfData.iceServers)) {
+            for (const srv of cfData.iceServers) iceServers.push(srv);
+            relayRecommended = true;
+          }
+        } else {
+          console.error("Cloudflare TURN credential error:", cfRes.status);
+        }
+      } catch (err) {
+        console.error("Cloudflare TURN request error:", err);
+      }
+    }
+
+    // Alternativ: eigener coturn mit TURN_SECRET (use-auth-secret / TURN REST API).
+    if (!iceServers.length && env.TURN_SECRET) {
       const username = `${Math.floor(Date.now() / 1000) + ttl}:${auth.user.id}`;
       const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.TURN_SECRET), { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
       const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(username));
@@ -779,8 +804,14 @@ async function handleApi(request, env, ctx, url) {
       const credential = btoa(bin);
       const turnUrls = String(env.TURN_URLS || "turn:turn.squall.arien-dev.de:3478?transport=udp,turns:turn.squall.arien-dev.de:5349?transport=tcp").split(",").map((s) => s.trim()).filter(Boolean);
       iceServers.push({ urls: turnUrls, username, credential });
+      relayRecommended = true;
     }
-    return jsonResponse({ iceServers, ttl: 600, relayRecommended: !!env.TURN_SECRET });
+
+    // STUN: eigene URLs bevorzugen, sonst Cloudflare STUN (kostenlos, unbegrenzt, kein Google).
+    const stunUrls = String(env.STUN_URLS || (env.STUN_URL ? env.STUN_URL : "stun:stun.cloudflare.com:3478")).split(",").map((s) => s.trim()).filter(Boolean);
+    if (stunUrls.length) iceServers.unshift({ urls: stunUrls });
+
+    return jsonResponse({ iceServers, ttl, relayRecommended });
   }
 
   // ---------- Kurzlebiges WebSocket-Ticket (60 s, einmalig) ----------
@@ -801,20 +832,20 @@ async function handleApi(request, env, ctx, url) {
     if (!rrl.allowed) return jsonResponse({ error: "Zu viele Anfragen." }, 429, { "Retry-After": String(rrl.retryAfter) });
     const cleanSearch = rawSearch.trim();
     if (cleanSearch === "111111" || cleanSearch === "11111111" || cleanSearch === "000000" || cleanSearch === "00000000" || cleanSearch.toLowerCase() === "support") {
-      const supp = await env.DB.prepare("SELECT id, public_key, display_name, avatar_file_id, share_profile, username, bio FROM profiles WHERE main_number = ?").bind("11111111").first();
+      const supp = await env.DB.prepare("SELECT id, public_key, display_name, avatar_file_id, share_profile, username, bio, crypto_caps FROM profiles WHERE main_number = ?").bind("11111111").first();
       const suppKey = (supp && supp.public_key && supp.public_key.length > 10) ? supp.public_key : (env.SUPPORT_PUBLIC_KEY || null);
       return jsonResponse({
         number: "11111111", username: (supp && supp.username) || "support", public_key: suppKey,
         display_name: (supp && supp.display_name) || "Offizieller Support",
         avatar_url: (supp && supp.avatar_file_id) ? `/api/avatars/${supp.id}` : null,
-        bio: (supp && supp.bio) || "", share_profile: true, isSupport: true, is_disabled: false, isBurner: false
+        bio: (supp && supp.bio) || "", share_profile: true, crypto_caps: (supp && supp.crypto_caps) || "", isSupport: true, is_disabled: false, isBurner: false
       });
     }
     let profile = null;
     if (/^\d{8}$/.test(cleanSearch)) {
-      profile = await env.DB.prepare("SELECT id, public_key, display_name, avatar_file_id, share_profile, is_disabled, username, main_number, bio FROM profiles WHERE main_number = ?").bind(cleanSearch).first();
+      profile = await env.DB.prepare("SELECT id, public_key, display_name, avatar_file_id, share_profile, is_disabled, username, main_number, bio, crypto_caps FROM profiles WHERE main_number = ?").bind(cleanSearch).first();
     } else {
-      profile = await env.DB.prepare("SELECT id, public_key, display_name, avatar_file_id, share_profile, is_disabled, username, main_number, bio FROM profiles WHERE lower(username) = lower(?)").bind(cleanSearch).first();
+      profile = await env.DB.prepare("SELECT id, public_key, display_name, avatar_file_id, share_profile, is_disabled, username, main_number, bio, crypto_caps FROM profiles WHERE lower(username) = lower(?)").bind(cleanSearch).first();
     }
     if (profile) {
       const isProfDisabled = !!profile.is_disabled;
@@ -825,11 +856,11 @@ async function handleApi(request, env, ctx, url) {
         display_name: isShared ? profile.display_name || null : null,
         avatar_url: (isShared && profile.avatar_file_id) ? `/api/avatars/${profile.id}` : null,
         bio: isShared ? (profile.bio || "") : "",
-        share_profile: isShared, isBurner: false
+        share_profile: isShared, crypto_caps: profile.crypto_caps || "", isBurner: false
       });
     }
     const burner = await env.DB.prepare(
-      `SELECT d.user_id, d.expires_at, p.id, p.public_key, p.display_name, p.avatar_file_id, p.share_profile, p.is_disabled, p.username, p.bio
+      `SELECT d.user_id, d.expires_at, p.id, p.public_key, p.display_name, p.avatar_file_id, p.share_profile, p.is_disabled, p.username, p.bio, p.crypto_caps
        FROM disposable_numbers d JOIN profiles p ON p.id = d.user_id
        WHERE d.burner_number = ? AND d.active = 1`
     ).bind(cleanSearch).first();
@@ -845,7 +876,7 @@ async function handleApi(request, env, ctx, url) {
           display_name: isShared ? burner.display_name || null : null,
           avatar_url: (isShared && burner.avatar_file_id) ? `/api/avatars/${burner.id}` : null,
           bio: isShared ? (burner.bio || "") : "",
-          share_profile: isShared, isBurner: true
+          share_profile: isShared, crypto_caps: burner.crypto_caps || "", isBurner: true
         });
       }
     }
@@ -869,6 +900,10 @@ async function handleApi(request, env, ctx, url) {
     if (body.read_receipts_enabled !== undefined) { sets.push("read_receipts_enabled = ?"); values.push(body.read_receipts_enabled ? 1 : 0); }
     if (body.public_key !== undefined) { sets.push("public_key = ?"); values.push(body.public_key); }
     if (body.encrypted_private_key !== undefined) { sets.push("encrypted_private_key = ?"); values.push(body.encrypted_private_key); }
+    if (body.crypto_caps !== undefined) {
+      const caps = String(body.crypto_caps || "").split(",").map((s) => s.trim()).filter((s) => s === "v1" || s === "v2").join(",");
+      sets.push("crypto_caps = ?"); values.push(caps);
+    }
     if (sets.length > 0) {
       values.push(auth.user.id);
       await env.DB.prepare(`UPDATE profiles SET ${sets.join(", ")} WHERE id = ?`).bind(...values).run();

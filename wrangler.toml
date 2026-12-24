@@ -15,13 +15,17 @@ not_found_handling = "single-page-application"
 [vars]
 VAPID_SUBJECT = "mailto:admin@squall.internal"
 # Nicht-geheime Konfiguration (Secrets per `wrangler secret put` setzen):
-#   AUTH_SECRET, ROOM_ID_SECRET, DO_INTERNAL_SECRET, TURN_SECRET, SUPPORT_PUBLIC_KEY
+#   AUTH_SECRET, ROOM_ID_SECRET, DO_INTERNAL_SECRET, SUPPORT_PUBLIC_KEY
 #   VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, FIREBASE_SERVICE_ACCOUNT
+# Managed TURN (kostenlos bis 1000 GB/Monat): TURN_KEY_ID (Variable) + TURN_KEY_API_TOKEN (Secret)
+# aus Cloudflare Dashboard > Realtime > TURN Server; alternativ eigener coturn mit TURN_SECRET
 # ALLOWED_ORIGINS: kommagetrennte Liste erlaubter Browser-Origins (leer = same-origin only)
 ALLOWED_ORIGINS = ""
 # Eigene STUN/TURN-Endpunkte (leer = keine externen Server, nur direkte Verbindungen)
-STUN_URLS = ""
+STUN_URLS = "stun:stun.cloudflare.com:3478"
 TURN_URLS = ""
+# Optionaler Cloudflare Realtime TURN Key (ID hier, Secret per `wrangler secret put TURN_KEY_API_TOKEN`)
+TURN_KEY_ID = "bc835d7347d101de84b1acf5d32e00ca"
 # Optionaler Support-Public-Key (Base64/SPKI) für E2EE-Support-Tickets; Fallback: Profil 11111111
 SUPPORT_PUBLIC_KEY = ""
 
